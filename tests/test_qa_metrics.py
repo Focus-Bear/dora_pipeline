@@ -203,5 +203,64 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(q.sum_optional([None, None]))
 
 
+STARTED = ["In Progress", "Ready for QA", "QA Passed/Done"]
+
+
+def issue(status, opened_hours_ago=1000, closed_hours_ago=None, **board):
+    """A board item for an issue opened (and maybe closed) the given hours ago."""
+    entry = item(status, **board)
+    entry["issue_created_at"] = hours_ago(opened_hours_ago)
+    entry["issue_closed_at"] = None if closed_hours_ago is None else hours_ago(closed_hours_ago)
+    return entry
+
+
+class ProductBacklogTests(unittest.TestCase):
+    def test_open_issue_in_a_not_started_column_is_backlog(self):
+        self.assertTrue(q.in_product_backlog_at(issue("This quarter"), STARTED, NOW))
+        self.assertFalse(q.in_product_backlog_at(issue("In Progress"), STARTED, NOW))
+
+    def test_open_issue_with_no_status_is_backlog(self):
+        self.assertTrue(q.in_product_backlog_at(issue(None), STARTED, NOW))
+
+    def test_closed_issue_is_not_backlog_but_was_before_it_closed(self):
+        closed = issue("This quarter", closed_hours_ago=5)
+        self.assertFalse(q.in_product_backlog_at(closed, STARTED, NOW))
+        self.assertTrue(q.in_product_backlog_at(closed, STARTED, hours_ago(24)))
+
+    def test_issue_not_opened_yet_is_not_backlog(self):
+        self.assertFalse(q.in_product_backlog_at(issue("This quarter", opened_hours_ago=5), STARTED, hours_ago(24)))
+
+    def test_issue_opened_before_it_joined_the_board_was_backlog(self):
+        late_to_board = issue("In Progress", opened_hours_ago=500, created_hours_ago=5, status_hours_ago=5, updated_hours_ago=5)
+        self.assertTrue(q.in_product_backlog_at(late_to_board, STARTED, hours_ago(24)))
+        self.assertFalse(q.in_product_backlog_at(late_to_board, STARTED, NOW))
+
+    def test_picked_up_issue_was_backlog_before_the_move(self):
+        picked_up = issue("In Progress", events=[change(5, "This quarter", "In Progress")])
+        self.assertTrue(q.in_product_backlog_at(picked_up, STARTED, hours_ago(24)))
+        self.assertFalse(q.in_product_backlog_at(picked_up, STARTED, NOW))
+
+    def test_status_changed_without_history_is_taken_as_the_current_one(self):
+        reprioritised = issue("Next quarter", status_hours_ago=5, updated_hours_ago=5)
+        moved_to_done = issue("QA Passed/Done", status_hours_ago=5, updated_hours_ago=5)
+        self.assertEqual(q.backlog_status_at(reprioritised, hours_ago(24)), "Next quarter")
+        self.assertTrue(q.in_product_backlog_at(reprioritised, STARTED, hours_ago(24)))
+        self.assertFalse(q.in_product_backlog_at(moved_to_done, STARTED, hours_ago(24)))
+
+    def test_change_counts_what_joined_and_left(self):
+        items = [
+            issue("This quarter"),
+            issue("This month", opened_hours_ago=5, created_hours_ago=5),
+            issue("In Progress", events=[change(5, "This quarter", "In Progress")]),
+            issue("Next quarter", closed_hours_ago=5),
+            issue("QA Passed/Done"),
+            issue("This quarter", events=[change(5, "In Progress", "This quarter")]),
+        ]
+        self.assertEqual(
+            q.product_backlog_change(items, STARTED, hours_ago(24), NOW),
+            q.BacklogChange(now=3, before=3, added=2, left=2),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
