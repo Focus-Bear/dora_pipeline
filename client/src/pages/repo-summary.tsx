@@ -4,18 +4,20 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   AlertTriangle,
-  Bug,
   CheckCircle,
   Clock,
   GitMerge,
   GitPullRequest,
   Hourglass,
+  Inbox,
+  ListChecks,
   RefreshCw,
   Rocket,
   XCircle,
 } from "lucide-react";
 import {
   NOT_AVAILABLE,
+  backlogFlow,
   failureDetail,
   sumKnown,
   trendLabel,
@@ -32,6 +34,11 @@ interface RepoMetrics {
   issuesCreated: number;
   issuesCreatedPrev: number;
   bugsCreated: number;
+  backlogIssues: number;
+  backlogIssuesPrev: number;
+  backlogAdded: number;
+  backlogLeft: number;
+  backlogUnboarded: number;
   // QA figures are null for repos whose board has no QA columns; the failed
   // counts are also null for boards without a QA Failed column.
   issuesQAFailed: number | null;
@@ -83,6 +90,11 @@ function parseCSV(csvText: string): RepoMetrics[] {
       issuesCreated: parseInteger(row["issues_created"]),
       issuesCreatedPrev: parseInteger(row["issues_created_prev"]),
       bugsCreated: parseInteger(row["bugs_created"]),
+      backlogIssues: parseInteger(row["backlog_issues"]),
+      backlogIssuesPrev: parseInteger(row["backlog_issues_prev"]),
+      backlogAdded: parseInteger(row["backlog_added"]),
+      backlogLeft: parseInteger(row["backlog_left"]),
+      backlogUnboarded: parseInteger(row["backlog_unboarded"]),
       issuesQAFailed: parseOptionalInt(row["issues_qa_failed"]),
       issuesQAFailedPrev: parseOptionalInt(row["issues_qa_failed_prev"]),
       issuesQATested: parseOptionalInt(row["issues_qa_tested"]),
@@ -109,8 +121,10 @@ function previousDetail(previous: number): string {
   return `prev ${previous}`;
 }
 
-function backlogTrend(current: number | null, weekAgo: number | null): string {
-  return `${trendLabel(current, weekAgo)} vs 7 days ago`;
+const QA_QUEUE_TREND_DAYS = 7;
+
+function trendSince(current: number | null, earlier: number | null, daysAgo: number): string {
+  return `${trendLabel(current, earlier)} vs ${daysAgo} days ago`;
 }
 
 function plural(count: number, noun: string): string {
@@ -157,6 +171,11 @@ interface SectionFigures {
   issuesCreated: number;
   issuesCreatedPrev: number;
   bugsCreated: number;
+  backlogIssues: number;
+  backlogIssuesPrev: number;
+  backlogAdded: number;
+  backlogLeft: number;
+  backlogUnboarded: number;
   issuesQAFailed: number | null;
   issuesQAFailedPrev: number | null;
   issuesQATested: number | null;
@@ -188,16 +207,45 @@ function VelocityTiles({ figures }: { figures: SectionFigures }) {
   );
 }
 
-function QualityTiles({ figures }: { figures: SectionFigures }) {
+function ProductBacklogTiles({ figures, timePeriod }: { figures: SectionFigures; timePeriod: number }) {
+  return (
+    <>
+      <MetricCard
+        title="Open issues not started"
+        value={figures.backlogIssues}
+        icon={Inbox}
+        color="text-chart-1"
+        detail={`${trendSince(figures.backlogIssues, figures.backlogIssuesPrev, timePeriod)} · ${figures.backlogUnboarded} on no board`}
+      />
+      <MetricCard
+        title="Added / started or closed"
+        value={backlogFlow(figures.backlogAdded, figures.backlogLeft)}
+        icon={ListChecks}
+        color={figures.backlogLeft >= figures.backlogAdded ? "text-green-600" : "text-destructive"}
+        detail={`${plural(figures.issuesCreated, "new issue")} filed (${previousDetail(figures.issuesCreatedPrev)}) · ${plural(figures.bugsCreated, "bug")}`}
+      />
+    </>
+  );
+}
+
+function QaTiles({ figures }: { figures: SectionFigures }) {
   const hasFailedColumn = figures.issuesQAFailed !== null;
   return (
     <>
       <MetricCard
-        title="New issues"
-        value={figures.issuesCreated}
-        icon={Bug}
-        color="text-chart-1"
-        detail={`${plural(figures.bugsCreated, "bug")} · ${previousDetail(figures.issuesCreatedPrev)}`}
+        title="Ready for QA"
+        value={showValue(figures.issuesReadyForQA)}
+        icon={Clock}
+        color="text-chart-3"
+        detail={trendSince(figures.issuesReadyForQA, figures.readyForQA7dAgo, QA_QUEUE_TREND_DAYS)}
+      />
+      <MetricCard
+        title="Oldest wait"
+        value={showValue(figures.qaBacklogOldestDays)}
+        icon={Hourglass}
+        color="text-chart-4"
+        suffix={figures.qaBacklogOldestDays === null ? undefined : "d"}
+        detail={figures.qaBacklogMedianDays === null ? undefined : `median ${figures.qaBacklogMedianDays}d`}
       />
       <MetricCard
         title="QA failed / tested"
@@ -212,40 +260,18 @@ function QualityTiles({ figures }: { figures: SectionFigures }) {
   );
 }
 
-function BacklogTiles({ figures }: { figures: SectionFigures }) {
-  return (
-    <>
-      <MetricCard
-        title="Ready for QA"
-        value={showValue(figures.issuesReadyForQA)}
-        icon={Clock}
-        color="text-chart-3"
-        detail={backlogTrend(figures.issuesReadyForQA, figures.readyForQA7dAgo)}
-      />
-      <MetricCard
-        title="Oldest wait"
-        value={showValue(figures.qaBacklogOldestDays)}
-        icon={Hourglass}
-        color="text-chart-4"
-        suffix={figures.qaBacklogOldestDays === null ? undefined : "d"}
-        detail={figures.qaBacklogMedianDays === null ? undefined : `median ${figures.qaBacklogMedianDays}d`}
-      />
-    </>
-  );
-}
-
-function RepoCardContent({ metrics }: { metrics: RepoMetrics }) {
+function RepoCardContent({ metrics, timePeriod }: { metrics: RepoMetrics; timePeriod: number }) {
   const hasQABoard = metrics.issuesReadyForQA !== null;
   return (
     <div className="grid grid-cols-2 gap-4">
       <SectionHeading>1. Dev velocity</SectionHeading>
       <VelocityTiles figures={metrics} />
-      <SectionHeading>2. Quality</SectionHeading>
-      <QualityTiles figures={metrics} />
+      <SectionHeading>2. Product backlog</SectionHeading>
+      <ProductBacklogTiles figures={metrics} timePeriod={timePeriod} />
       {hasQABoard && (
         <>
-          <SectionHeading>3. QA backlog</SectionHeading>
-          <BacklogTiles figures={metrics} />
+          <SectionHeading>3. QA</SectionHeading>
+          <QaTiles figures={metrics} />
         </>
       )}
       {metrics.daysSinceLastRelease !== null && (
@@ -265,14 +291,14 @@ function RepoCardContent({ metrics }: { metrics: RepoMetrics }) {
   );
 }
 
-function RepoCard({ metrics }: { metrics: RepoMetrics }) {
+function RepoCard({ metrics, timePeriod }: { metrics: RepoMetrics; timePeriod: number }) {
   return (
     <Card className="shadow-md border border-border">
       <CardHeader className="pb-2">
         <CardTitle className="text-lg">{metrics.displayName}</CardTitle>
       </CardHeader>
       <CardContent>
-        <RepoCardContent metrics={metrics} />
+        <RepoCardContent metrics={metrics} timePeriod={timePeriod} />
       </CardContent>
     </Card>
   );
@@ -294,6 +320,11 @@ function summarise(metrics: RepoMetrics[]): SectionFigures {
     issuesCreated: sum((repo) => repo.issuesCreated),
     issuesCreatedPrev: sum((repo) => repo.issuesCreatedPrev),
     bugsCreated: sum((repo) => repo.bugsCreated),
+    backlogIssues: sum((repo) => repo.backlogIssues),
+    backlogIssuesPrev: sum((repo) => repo.backlogIssuesPrev),
+    backlogAdded: sum((repo) => repo.backlogAdded),
+    backlogLeft: sum((repo) => repo.backlogLeft),
+    backlogUnboarded: sum((repo) => repo.backlogUnboarded),
     issuesQAFailed: sumFailedBoards((repo) => repo.issuesQAFailed),
     issuesQAFailedPrev: sumFailedBoards((repo) => repo.issuesQAFailedPrev),
     issuesQATested: sumFailedBoards((repo) => repo.issuesQATested),
@@ -306,7 +337,7 @@ function summarise(metrics: RepoMetrics[]): SectionFigures {
   };
 }
 
-const SUMMARY_TILE_COUNT = 6;
+const SUMMARY_TILE_COUNT = 7;
 
 function SummaryCard({ metrics, isLoading, timePeriod }: { metrics: RepoMetrics[]; isLoading: boolean; timePeriod: number }) {
   const totals = summarise(metrics);
@@ -319,6 +350,9 @@ function SummaryCard({ metrics, isLoading, timePeriod }: { metrics: RepoMetrics[
         </CardTitle>
         <p className="text-sm text-muted-foreground text-center">
           Last {timePeriod} days; "prev" is the {timePeriod} days before that.
+        </p>
+        <p className="text-xs text-muted-foreground text-center">
+          Product backlog = open issues nobody has started: not in an in-progress, code review, QA or done column.
         </p>
       </CardHeader>
       <CardContent>
@@ -335,12 +369,12 @@ function SummaryCard({ metrics, isLoading, timePeriod }: { metrics: RepoMetrics[
               <VelocityTiles figures={totals} />
             </div>
             <div className="grid grid-cols-2 gap-4">
-              <SectionHeading>2. Quality</SectionHeading>
-              <QualityTiles figures={totals} />
+              <SectionHeading>2. Product backlog</SectionHeading>
+              <ProductBacklogTiles figures={totals} timePeriod={timePeriod} />
             </div>
             <div className="grid grid-cols-2 gap-4">
-              <SectionHeading>3. QA backlog</SectionHeading>
-              <BacklogTiles figures={totals} />
+              <SectionHeading>3. QA</SectionHeading>
+              <QaTiles figures={totals} />
             </div>
           </div>
         )}
@@ -474,7 +508,7 @@ export default function RepoSummary() {
             ))
           ) : (
             repoMetrics.map((metrics) => (
-              <RepoCard key={metrics.repoName} metrics={metrics} />
+              <RepoCard key={metrics.repoName} metrics={metrics} timePeriod={timePeriod} />
             ))
           )}
         </div>

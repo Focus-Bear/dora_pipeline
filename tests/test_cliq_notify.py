@@ -14,6 +14,11 @@ def row(name, **values):
         "issues_created": 0,
         "issues_created_prev": 0,
         "bugs_created": 0,
+        "backlog_issues": 0,
+        "backlog_issues_prev": 0,
+        "backlog_added": 0,
+        "backlog_left": 0,
+        "backlog_unboarded": 0,
         "issues_ready_for_qa": None,
         "ready_for_qa_7d_ago": None,
         "issues_qa_failed": None,
@@ -44,7 +49,8 @@ def waiting(number, age_days):
 
 MAC = row(
     "Mac", prs_open=12, prs_merged=15, prs_merged_prev=31, issues_created=16, issues_created_prev=33,
-    bugs_created=11, issues_ready_for_qa=59, ready_for_qa_7d_ago=48, issues_qa_failed=5,
+    bugs_created=11, backlog_issues=355, backlog_issues_prev=345, backlog_added=13, backlog_left=3,
+    backlog_unboarded=54, issues_ready_for_qa=59, ready_for_qa_7d_ago=48, issues_qa_failed=5,
     issues_qa_failed_prev=1, issues_qa_tested=40, issues_qa_tested_prev=30, qa_backlog_median_days=54,
     qa_backlog_oldest_days=1210, qa_backlog=[waiting(750, 1210), waiting(759, 1204), waiting(776, 1191), waiting(800, 9)],
     days_since_last_release=69, release_version="3.35.535",
@@ -53,7 +59,9 @@ LINUX = row(
     "Linux", prs_open=4, issues_ready_for_qa=0, ready_for_qa_7d_ago=0, issues_qa_tested=2, issues_qa_tested_prev=0,
     days_since_last_release=95,
 )
-EXTENSION = row("Browser Extension", prs_open=7, issues_created_prev=1)
+EXTENSION = row(
+    "Browser Extension", prs_open=7, issues_created_prev=1, backlog_issues=6, backlog_issues_prev=20, backlog_left=14,
+)
 
 
 class MessageTests(unittest.TestCase):
@@ -61,28 +69,38 @@ class MessageTests(unittest.TestCase):
         self.message = cliq_notify.build_daily_message([MAC, LINUX, EXTENSION], 7)
 
     def test_sections_in_order(self):
-        positions = [self.message.index(heading) for heading in ("*1. Dev velocity*", "*2. Quality*", "*3. QA backlog*", "_Appendix")]
+        positions = [self.message.index(heading) for heading in ("*1. Dev velocity*", "*2. Product backlog*", "*3. QA*", "_Appendix")]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('_Last 7 days; "prev" is the 7 days before that._', self.message)
         self.assertNotIn("to QA vs", self.message)
+        self.assertNotIn("Quality", self.message)
 
     def test_dev_velocity(self):
         self.assertIn("*1. Dev velocity* — 15 PRs merged (prev 31, ↓16) · 23 PRs open", self.message)
         self.assertIn("• *Mac* — 15 merged (prev 31) · 12 open", self.message)
         self.assertIn("• *Browser Extension* — 0 merged (prev 0) · 7 open", self.message)
 
-    def test_quality(self):
-        # Linux has no QA Failed column, so its tested issues stay out of the failure rate.
+    def test_product_backlog_compares_with_the_start_of_the_window(self):
         self.assertIn(
-            "*2. Quality* — 16 new issues (prev 34, ↓18), 11 labelled bug · QA failed 5 of 40 tested (12%) (prev 1 of 30)",
+            "*2. Product backlog* — 361 open issues not started (↓4 vs 7d ago) · 13 added, 17 started or closed · 54 on no board",
             self.message,
         )
-        self.assertIn("• *Mac* — 16 new issues (prev 33) · QA failed 5 of 40 tested (12%) (prev 1 of 30)", self.message)
-        self.assertIn("• *Linux* — 0 new issues (prev 0) · no QA Failed column", self.message)
-        self.assertIn("• *Browser Extension* — 0 new issues (prev 1)", self.message)
+        self.assertIn("• *Mac* — 355 (↑10) · 13 added, 3 started or closed", self.message)
+        self.assertIn("• *Browser Extension* — 6 (↓14) · 0 added, 14 started or closed", self.message)
+        self.assertIn("• *Linux* — 0 (→) · 0 added, 0 started or closed", self.message)
+        self.assertIn(cliq_notify.BACKLOG_DEFINITION, self.message)
+        self.assertIn("_New issues filed: 16 (prev 34), 11 labelled bug._", self.message)
 
-    def test_qa_backlog_lists_oldest_first(self):
-        self.assertIn("*3. QA backlog* — 59 issues in Ready for QA (↑11 vs 7d ago) · oldest waiting 1210d", self.message)
+    def test_product_backlog_window_follows_the_report_window(self):
+        self.assertIn("(↓4 vs 30d ago)", cliq_notify.build_daily_message([MAC, LINUX, EXTENSION], 30))
+
+    def test_qa_results_cover_boards_with_a_failed_column(self):
+        # Linux has no QA Failed column, so its tested issues stay out of the failure rate.
+        self.assertIn("_QA results: 40 tested, 5 failed (12%); prev 30 tested, 1 failed (3%)._", self.message)
+        self.assertNotIn("QA results", cliq_notify.build_daily_message([LINUX], 7))
+
+    def test_qa_queue_lists_oldest_first(self):
+        self.assertIn("*3. QA* — 59 issues waiting in Ready for QA (↑11 vs 7d ago) · oldest waiting 1210d", self.message)
         self.assertIn(
             "• *Mac* — 59 waiting (↑11 vs 7d ago) · median wait 54d · oldest "
             "[#750](https://github.com/Focus-Bear/Mac-App/issues/750) 1210d, "
@@ -99,9 +117,9 @@ class MessageTests(unittest.TestCase):
 
     def test_no_qa_boards(self):
         message = cliq_notify.build_daily_message([EXTENSION], 7)
-        self.assertNotIn("QA backlog", message)
+        self.assertNotIn("*3. QA*", message)
         self.assertNotIn("Appendix", message)
-        self.assertIn("0 labelled bug · no QA Failed column", message)
+        self.assertIn("*2. Product backlog* — 6 open issues not started (↓14 vs 7d ago)", message)
 
 
 if __name__ == "__main__":

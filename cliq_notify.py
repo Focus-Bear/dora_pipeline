@@ -7,10 +7,11 @@ repo_summary.py. For the last N days (default 7), compared with the N days
 before ("prev"), it reports per repo plus totals:
 
   1. Dev velocity — PRs merged, PRs open now
-  2. Quality      — new issues filed (and how many are labelled bug), and how
-                    many issues QA failed out of those QA tested
-  3. QA backlog   — issues in each board's Ready for QA column now, the change
-                    vs 7 days ago, the median wait and the oldest issues
+  2. Product backlog — open issues nobody has started, now vs N days ago, and
+                    how many were added and how many were started or closed
+  3. QA           — issues in each board's Ready for QA column now, the change
+                    vs 7 days ago, the median wait and the oldest issues, and
+                    how many issues QA tested / failed
   Appendix        — days since each repo's last release
 
 Posts via a Zoho Cliq bot incoming webhook whose Deluge handler forwards the
@@ -70,6 +71,10 @@ BACKLOG_OLDEST_SHOWN = 3
 BACKLOG_TREND_DAYS = 7
 
 INLINE_SEPARATOR = " · "
+BACKLOG_DEFINITION = (
+    "_Backlog = open issues nobody has started: not in an in-progress, code review, QA or done column. "
+    "Down means we are getting through it._"
+)
 
 log = logging.getLogger("cliq_notify")
 
@@ -142,48 +147,40 @@ def build_velocity_section(rows: List[Row]) -> List[str]:
     return lines
 
 
-# ---------- 2. Quality ----------
+# ---------- 2. Product backlog ----------
 
-def _failed_text(failed: Optional[int], tested: Optional[int]) -> str:
-    if failed is None:
-        return "no QA Failed column"
-    share = percent(failed, tested)
-    return "QA failed {} of {} tested{}".format(failed, _show(tested), " ({}%)".format(share) if share is not None else "")
+def _backlog_flow_text(rows: List[Row]) -> str:
+    return "{} added, {} started or closed".format(_total(rows, "backlog_added"), _total(rows, "backlog_left"))
 
 
-def _failed_prev_text(failed: Optional[int], tested: Optional[int]) -> str:
-    return "prev {} of {}".format(failed, _show(tested)) if failed is not None else ""
+def _backlog_trend(rows: List[Row]) -> str:
+    return trend_label(_total(rows, "backlog_issues"), _total(rows, "backlog_issues_prev"))
 
 
-def _quality_repo_line(row: Row) -> str:
-    parts = ["{} (prev {})".format(_plural(_int(row, "issues_created"), "new issue"), _int(row, "issues_created_prev"))]
-    if _has_qa_board(row):
-        failed_prev = _failed_prev_text(_optional(row, "issues_qa_failed_prev"), _optional(row, "issues_qa_tested_prev"))
-        failed = _failed_text(_optional(row, "issues_qa_failed"), _optional(row, "issues_qa_tested"))
-        parts.append(failed + (" ({})".format(failed_prev) if failed_prev else ""))
-    return "• *{}* — {}".format(_name(row), INLINE_SEPARATOR.join(parts))
-
-
-def build_quality_section(rows: List[Row]) -> List[str]:
-    created = _total(rows, "issues_created")
-    created_prev = _total(rows, "issues_created_prev")
-    failed = _total_optional(rows, "issues_qa_failed")
-    failed_prev = _total_optional(rows, "issues_qa_failed_prev")
-    with_failed_column = [row for row in rows if _optional(row, "issues_qa_failed") is not None]
-    tested = _total_optional(with_failed_column, "issues_qa_tested")
-    tested_prev = _total_optional(with_failed_column, "issues_qa_tested_prev")
-    header = "*2. Quality* — {} (prev {}, {}), {} labelled bug{}{}".format(
-        _plural(created, "new issue"), created_prev, trend_label(created, created_prev), _total(rows, "bugs_created"),
-        INLINE_SEPARATOR, _failed_text(failed, tested),
+def _product_backlog_repo_line(row: Row) -> str:
+    return "• *{}* — {} ({}){}{}".format(
+        _name(row), _int(row, "backlog_issues"), _backlog_trend([row]), INLINE_SEPARATOR, _backlog_flow_text([row])
     )
-    failed_prev_text = _failed_prev_text(failed_prev, tested_prev)
-    lines = [header + (" ({})".format(failed_prev_text) if failed_prev_text else "")]
-    active = [row for row in rows if _int(row, "issues_created") or _int(row, "issues_created_prev") or _int(row, "issues_qa_tested")]
-    lines.extend(_quality_repo_line(row) for row in _sorted_desc(active, lambda row: _int(row, "issues_created")))
+
+
+def _new_issues_line(rows: List[Row]) -> str:
+    return "_New issues filed: {} (prev {}), {} labelled bug._".format(
+        _total(rows, "issues_created"), _total(rows, "issues_created_prev"), _total(rows, "bugs_created")
+    )
+
+
+def build_product_backlog_section(rows: List[Row], window_days: int) -> List[str]:
+    lines = ["*2. Product backlog* — {} not started ({} vs {}d ago){}{}{}{} on no board".format(
+        _plural(_total(rows, "backlog_issues"), "open issue"), _backlog_trend(rows), window_days, INLINE_SEPARATOR,
+        _backlog_flow_text(rows), INLINE_SEPARATOR, _total(rows, "backlog_unboarded"),
+    )]
+    lines.extend(_product_backlog_repo_line(row) for row in _sorted_desc(rows, lambda row: _int(row, "backlog_issues")))
+    lines.append(BACKLOG_DEFINITION)
+    lines.append(_new_issues_line(rows))
     return lines
 
 
-# ---------- 3. QA backlog ----------
+# ---------- 3. QA ----------
 
 def _backlog_issue_link(entry: BacklogEntry) -> str:
     label = "#{}".format(entry.number) if entry.number is not None else "?"
@@ -191,7 +188,7 @@ def _backlog_issue_link(entry: BacklogEntry) -> str:
     return "[{}]({}) {}".format(label, entry.url, age) if entry.url else "{} {}".format(label, age)
 
 
-def _backlog_repo_line(row: Row) -> str:
+def _qa_queue_repo_line(row: Row) -> str:
     oldest = (row.get("qa_backlog") or [])[:BACKLOG_OLDEST_SHOWN]
     median = _optional(row, "qa_backlog_median_days")
     parts = [
@@ -208,17 +205,39 @@ def _backlog_repo_line(row: Row) -> str:
     return "• *{}* — {}".format(_name(row), INLINE_SEPARATOR.join(parts))
 
 
-def build_backlog_section(rows: List[Row]) -> List[str]:
+def _tested_text(tested: Optional[int], failed: Optional[int]) -> str:
+    share = percent(failed, tested)
+    return "{} tested, {} failed{}".format(_show(tested), _show(failed), " ({}%)".format(share) if share is not None else "")
+
+
+def _qa_results_line(boards: List[Row]) -> Optional[str]:
+    """Tested / failed totals over the boards that have a QA Failed column."""
+    with_failed_column = [row for row in boards if _optional(row, "issues_qa_failed") is not None]
+    if not with_failed_column:
+        return None
+    return "_QA results: {}; prev {}._".format(
+        _tested_text(_total_optional(with_failed_column, "issues_qa_tested"), _total_optional(with_failed_column, "issues_qa_failed")),
+        _tested_text(
+            _total_optional(with_failed_column, "issues_qa_tested_prev"),
+            _total_optional(with_failed_column, "issues_qa_failed_prev"),
+        ),
+    )
+
+
+def build_qa_section(rows: List[Row]) -> List[str]:
     boards = [row for row in rows if _has_qa_board(row)]
     if not boards:
         return []
     waiting = _total_optional(boards, "issues_ready_for_qa")
     week_ago = _total_optional(boards, "ready_for_qa_{}d_ago".format(BACKLOG_TREND_DAYS))
     oldest = max((_int(row, "qa_backlog_oldest_days") for row in boards), default=0)
-    lines = ["*3. QA backlog* — {} in Ready for QA ({} vs {}d ago){}oldest waiting {}d".format(
+    lines = ["*3. QA* — {} waiting in Ready for QA ({} vs {}d ago){}oldest waiting {}d".format(
         _plural(waiting or 0, "issue"), trend_label(waiting, week_ago), BACKLOG_TREND_DAYS, INLINE_SEPARATOR, oldest
     )]
-    lines.extend(_backlog_repo_line(row) for row in _sorted_desc(boards, lambda row: _int(row, "qa_backlog_oldest_days")))
+    lines.extend(_qa_queue_repo_line(row) for row in _sorted_desc(boards, lambda row: _int(row, "qa_backlog_oldest_days")))
+    results = _qa_results_line(boards)
+    if results:
+        lines.append(results)
     return lines
 
 
@@ -246,8 +265,8 @@ def build_daily_message(rows: List[Row], window_days: int = DEFAULT_WINDOW_DAYS)
     ]
     for block in (
         build_velocity_section(rows),
-        build_quality_section(rows),
-        build_backlog_section(rows),
+        build_product_backlog_section(rows, window_days),
+        build_qa_section(rows),
         build_release_appendix(rows),
     ):
         if block:

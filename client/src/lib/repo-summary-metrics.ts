@@ -29,6 +29,11 @@ export function failureDetail(
   return `${shareText} · prev ${failedPrev ?? NOT_AVAILABLE} / ${testedPrev ?? NOT_AVAILABLE}`;
 }
 
+// "+13 / −3" for the product backlog tile: issues added, then issues started or closed.
+export function backlogFlow(added: number, left: number): string {
+  return `+${added} / −${left}`;
+}
+
 export function sumKnown(values: Array<number | null>): number | null {
   const known = values.filter((value): value is number => value !== null);
   return known.length === 0 ? null : known.reduce((total, value) => total + value, 0);

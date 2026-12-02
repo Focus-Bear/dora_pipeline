@@ -13,7 +13,7 @@ MAC = next(repo for repo in rs.REPOS if repo["short_name"] == "Mac-App")
 EXTENSION = next(repo for repo in rs.REPOS if repo["qa"] is None)
 
 
-def board_item(status, events, item_updated, number=1):
+def board_item(status, events, item_updated, number=1, opened_days_ago=100, closed_days_ago=None):
     return {
         "id": f"I_{number}",
         "number": number,
@@ -22,7 +22,9 @@ def board_item(status, events, item_updated, number=1):
         "repository": "Focus-Bear/Mac-App",
         "status": status,
         "status_updated_at": events[-1].at if events else None,
-        "item_created_at": NOW - timedelta(days=100),
+        "item_created_at": NOW - timedelta(days=opened_days_ago),
+        "issue_created_at": NOW - timedelta(days=opened_days_ago),
+        "issue_closed_at": None if closed_days_ago is None else NOW - timedelta(days=closed_days_ago),
         "item_updated_at": item_updated,
         "events": events,
     }
@@ -42,7 +44,15 @@ class CountQueryTests(unittest.TestCase):
             queries["issues_created_prev_1d"],
             "repo:Focus-Bear/Mac-App is:issue created:2026-10-20T12:00:00Z..2026-10-21T11:59:59Z",
         )
-        self.assertEqual(len(queries), 3 + 5 * 2)
+        self.assertEqual(queries["unboarded_open"], "repo:Focus-Bear/Mac-App is:issue no:project is:open")
+        self.assertEqual(
+            queries["unboarded_added_7d"], "repo:Focus-Bear/Mac-App is:issue no:project is:open created:>=2026-10-15T12:00:00Z"
+        )
+        self.assertEqual(
+            queries["unboarded_left_7d"],
+            "repo:Focus-Bear/Mac-App is:issue no:project created:<2026-10-15T12:00:00Z closed:>=2026-10-15T12:00:00Z",
+        )
+        self.assertEqual(len(queries), 4 + 7 * 2)
 
 
 class StatusChangeParsingTests(unittest.TestCase):
@@ -82,13 +92,26 @@ class ReportRowTests(unittest.TestCase):
             NOW - timedelta(days=10),
             number=3,
         )
+        still_waiting = board_item("This quarter", None, NOW - timedelta(days=50), number=4)
+        filed_this_week = board_item("This month", None, NOW - timedelta(days=2), number=5, opened_days_ago=2)
+        picked_up = board_item(
+            "In Progress",
+            [StatusChange(NOW - timedelta(days=1), "This month", "In Progress")],
+            NOW - timedelta(days=1),
+            number=6,
+        )
+        closed_unstarted = board_item("Next quarter", None, NOW - timedelta(days=90), number=7, closed_days_ago=4)
         self.inputs = rs.SummaryInputs(
             fetched_at=NOW,
-            items_by_repo={"Mac-App": [passed, waiting, failed_last_week], "chrome_extension": []},
+            items_by_repo={
+                "Mac-App": [passed, waiting, failed_last_week, still_waiting, filed_this_week, picked_up, closed_unstarted],
+                "chrome_extension": [],
+            },
             counts_by_repo={
                 "Mac-App": {"prs_open": 15, "prs_draft": 2, "prs_approved": 1, "prs_merged_7d": 22,
                             "prs_merged_prev_7d": 18, "issues_created_7d": 27, "issues_created_prev_7d": 30,
-                            "bugs_created_7d": 19},
+                            "bugs_created_7d": 19, "unboarded_open": 10, "unboarded_added_7d": 4,
+                            "unboarded_left_7d": 1},
                 "chrome_extension": {"prs_open": 3},
             },
             releases_by_repo={"Mac-App": Release(NOW - timedelta(days=49, hours=2), "3.35.535", "Sparkle appcast")},
@@ -113,6 +136,16 @@ class ReportRowTests(unittest.TestCase):
         self.assertEqual(row["days_since_last_release"], 49)
         self.assertEqual(row["release_version"], "3.35.535")
 
+    def test_product_backlog_counts_unstarted_board_issues_and_unboarded_ones(self):
+        row = rs.build_repo_row(MAC, 7, self.inputs)
+        # On the board: #4 and #5 wait now; a week ago #4, #6 (not picked up yet) and #7 (not closed yet) did.
+        self.assertEqual(row["backlog_issues"], 2 + 10)
+        self.assertEqual(row["backlog_issues_prev"], 3 + 10 - 4 + 1)
+        self.assertEqual(row["backlog_added"], 1 + 4)
+        self.assertEqual(row["backlog_left"], 2 + 1)
+        self.assertEqual(row["backlog_unboarded"], 10)
+        self.assertEqual(row["backlog_issues"] - row["backlog_issues_prev"], row["backlog_added"] - row["backlog_left"])
+
     def test_repo_without_qa_board(self):
         row = rs.build_repo_row(EXTENSION, 7, self.inputs)
         self.assertIsNone(row["issues_ready_for_qa"])
@@ -121,6 +154,7 @@ class ReportRowTests(unittest.TestCase):
         self.assertEqual(row["qa_backlog"], [])
         self.assertIsNone(row["days_since_last_release"])
         self.assertEqual(row["prs_open"], 3)
+        self.assertEqual(row["backlog_issues"], 0)
 
     def test_csv_keeps_legacy_columns_first_and_blanks_unknowns(self):
         rows = [rs.build_repo_row(MAC, 7, self.inputs), rs.build_repo_row(EXTENSION, 7, self.inputs)]
@@ -149,6 +183,21 @@ class ReportRowTests(unittest.TestCase):
 
 
 class BoardConfigTests(unittest.TestCase):
+    def test_every_board_names_its_started_columns(self):
+        for repo in rs.REPOS:
+            with self.subTest(repo=repo["short_name"]):
+                self.assertTrue(repo["in_development"])
+                self.assertIsInstance(repo["closed"], list)
+                self.assertTrue(set(repo["in_development"]) <= set(rs.started_statuses(repo)))
+
+    def test_qa_columns_are_not_backlog(self):
+        self.assertIn("Ready for QA", rs.started_statuses(MAC))
+        self.assertIn("QA Failed", rs.started_statuses(MAC))
+        self.assertNotIn("This quarter", rs.started_statuses(MAC))
+
+    def test_bearlymail_is_tracked(self):
+        self.assertIn("Focus-Bear/bearlymail", [repo["name"] for repo in rs.REPOS])
+
     def test_every_qa_board_names_its_columns(self):
         for repo in rs.REPOS:
             if repo["qa"] is None:
