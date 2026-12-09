@@ -6,16 +6,19 @@ them to CSV (one file per time window) for the dashboard and the Cliq update.
 Per repo, grouped the way the report presents them:
   1. Dev velocity: PRs merged in the window (and the window before it), PRs
      open now (split into draft / approved)
-  2. Quality: new issues (and new bug-labelled issues) filed in the window,
+  2. Product backlog: open issues nobody has started (not in an in-development,
+     QA or closed column of the repo's GitHub Projects v2 board) now and at the
+     start of the window, and how many joined and left it in between
+  3. Quality: new issues (and new bug-labelled issues) filed in the window,
      split into bugs QA found (filed straight into the board's QA Failed
-     column) and the rest, and issues QA tested / passed / failed, from the
-     repo's GitHub Projects v2 board
-  3. QA backlog: issues in the board's Ready for QA column now, how long each
+     column) and the rest, and issues QA tested / passed / failed
+  4. QA backlog: issues in the board's Ready for QA column now, how long each
      has waited, and the count 24 h and 7 days ago (for the trend)
   Appendix: days since the last release (see release_velocity.py)
 
 Status history comes from the issues' ProjectV2ItemStatusChangedEvent timeline
-events, so past Ready for QA counts are reconstructed rather than snapshotted.
+events, so past backlog and Ready for QA counts are reconstructed rather than
+snapshotted.
 """
 
 from __future__ import annotations
@@ -47,6 +50,9 @@ GH_TOKEN = GH_API_READ_TOKEN  # backward compat alias
 GH_ORG = "Focus-Bear"
 STATUS_FIELD_NAME = "Status"
 BUG_LABEL = "bug"
+# Issues on no project board at all. Open ones are product backlog too: nobody
+# has prioritised them, let alone started them.
+UNBOARDED_ISSUE = "is:issue no:project"
 
 # Status option names on each board. Boards name their columns differently, so
 # each repo lists its own. `ready` is the QA backlog; `testing` holds the other
@@ -61,16 +67,24 @@ STANDARD_QA = {
     "failed": ["QA Failed"],
 }
 
+STANDARD_IN_DEVELOPMENT = ["In Progress", "Code review"]
+
 # Repositories to track. Each has its own board at
 # https://github.com/orgs/Focus-Bear/projects/{project_number}.
-# `qa` is None for boards with no QA columns. `release` picks the signal that
-# best means "users got a new version" (see release_velocity.py).
+# `in_development` and `closed` are the board's columns for work someone has
+# picked up and for work that will not be done; with the `qa` columns they are
+# everything that is NOT product backlog. The backlog is defined by exclusion
+# so the timeframe / version columns boards keep adding count without a change
+# here. `qa` is None for boards with no QA columns. `release` picks the signal
+# that best means "users got a new version" (see release_velocity.py).
 REPOS: List[Dict[str, Any]] = [
     {
         "name": "Focus-Bear/web_dashboard",
         "display_name": "Web Dashboard",
         "short_name": "web_dashboard",
         "project_number": 6,
+        "in_development": ["In Progress", "Code Review"],
+        "closed": ["Closed - irrelevant"],
         "qa": {
             **STANDARD_QA,
             "ready": ["Ready for QA", "Ready for QA high priority"],
@@ -83,6 +97,8 @@ REPOS: List[Dict[str, Any]] = [
         "display_name": "Backend",
         "short_name": "backend",
         "project_number": 4,
+        "in_development": ["In Progress", "In Review"],
+        "closed": ["Closed/irrelevant"],
         "qa": {"ready": ["Deployed awaiting QA"], "testing": [], "passed": ["QA'd"], "failed": ["QA failed"]},
         "release": {
             "kind": SOURCE_WORKFLOW,
@@ -95,6 +111,14 @@ REPOS: List[Dict[str, Any]] = [
         "display_name": "Mobile",
         "short_name": "mobile-app",
         "project_number": 3,
+        "in_development": [
+            "External devs in progress",
+            "Dev Work In Progress",
+            "Code Review",
+            "High Priority Code Review",
+            "Merged but not released to QA yet",
+        ],
+        "closed": ["Cancelled/irrelevant"],
         "qa": {**STANDARD_QA, "testing": ["QA in Progress Android", "QA In Progress iOS", "For Dev QA"]},
         "release": {"kind": SOURCE_APP_STORE, "app_id": "1673296334"},
     },
@@ -103,6 +127,8 @@ REPOS: List[Dict[str, Any]] = [
         "display_name": "Mac",
         "short_name": "Mac-App",
         "project_number": 1,
+        "in_development": STANDARD_IN_DEVELOPMENT,
+        "closed": ["QA unnecessary - outdated", "Cancelled/irrelevant"],
         "qa": STANDARD_QA,
         "release": {"kind": SOURCE_SPARKLE, "url": "https://downloads.focusbear.io/update/mac/new/latest-version.xml"},
     },
@@ -111,6 +137,8 @@ REPOS: List[Dict[str, Any]] = [
         "display_name": "Windows",
         "short_name": "windows-app-v2",
         "project_number": 5,
+        "in_development": STANDARD_IN_DEVELOPMENT,
+        "closed": ["Closed Irrelevant"],
         "qa": STANDARD_QA,
         "release": {"kind": SOURCE_UPDATE_INI, "url": "https://downloads.focusbear.io/update/windows/update.ini"},
     },
@@ -119,6 +147,8 @@ REPOS: List[Dict[str, Any]] = [
         "display_name": "Linux",
         "short_name": "Linux-App",
         "project_number": 45,
+        "in_development": ["In Progress", "In Review"],
+        "closed": [],
         "qa": {"ready": ["Ready for QA"], "testing": ["QA"], "passed": ["Done/Closed"], "failed": []},
         "release": {"kind": SOURCE_WORKFLOW, "workflows": ["build-deb.yml"], "branch": "main", "label": ".deb build"},
     },
@@ -127,8 +157,20 @@ REPOS: List[Dict[str, Any]] = [
         "display_name": "Browser Extension",
         "short_name": "chrome_extension",
         "project_number": 43,
+        "in_development": ["In progress", "In review"],
+        "closed": ["Done"],
         "qa": None,
         "release": None,
+    },
+    {
+        "name": "Focus-Bear/bearlymail",
+        "display_name": "BearlyMail",
+        "short_name": "bearlymail",
+        "project_number": 37,
+        "in_development": ["In Progress", "Review by Refactor Raccoon", "Ready for human review"],
+        "closed": [],
+        "qa": {"ready": ["QA"], "testing": [], "passed": ["Done"], "failed": []},
+        "release": {"kind": SOURCE_WORKFLOW, "workflows": ["deploy-trigger.yml"], "branch": "main", "label": "prod deploy"},
     },
 ]
 
@@ -142,7 +184,10 @@ TREND_LOOKBACK_DAYS = [1, 7]
 DEFAULT_REPORT_DAYS = 30
 
 PROJECT_ITEMS_PAGE_SIZE = 100
-TIMELINE_BATCH_SIZE = 50
+# GitHub silently drops status-change events from larger batches: measured on
+# 2026-12-02, 25 issues per request returned every event, 30 lost a third of
+# them, 40 lost three quarters and 50 returned none at all, with no error.
+TIMELINE_BATCH_SIZE = 20
 TIMELINE_PAGE_SIZE = 100
 GITHUB_DATETIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -177,6 +222,12 @@ CSV_FIELDNAMES = [
     "issues_qa_failed_prev",
     "qa_backlog_median_days",
     "qa_backlog_oldest_days",
+    # Added with the product backlog section.
+    "backlog_issues",
+    "backlog_issues_prev",
+    "backlog_added",
+    "backlog_left",
+    "backlog_unboarded",
     # Added when new issues were split from bugs QA found (filed straight into
     # QA Failed): issues_created still counts every issue filed.
     "issues_found_by_qa",
@@ -197,7 +248,7 @@ query($org: String!, $project: Int!, $first: Int!, $after: String, $statusField:
           updatedAt
           content {
             __typename
-            ... on Issue { id number title url createdAt updatedAt repository { nameWithOwner } }
+            ... on Issue { id number title url createdAt closedAt updatedAt repository { nameWithOwner } }
           }
           fieldValueByName(name: $statusField) {
             ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt }
@@ -290,6 +341,7 @@ def _board_item(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "repository": (content.get("repository") or {}).get("nameWithOwner"),
         "updated_at": content.get("updatedAt"),
         "issue_created_at": parse_iso(content.get("createdAt")),
+        "issue_closed_at": parse_iso(content.get("closedAt")),
         "status": status_value.get("name"),
         "status_updated_at": parse_iso(status_value.get("updatedAt")),
         "item_created_at": parse_iso(node.get("createdAt")),
@@ -318,9 +370,12 @@ def attach_status_events(items: List[Dict[str, Any]], project_number: int, since
                 "first": TIMELINE_PAGE_SIZE,
             },
         )
-        for node in data.get("nodes") or []:
-            if node and node.get("id") in by_id:
-                by_id[node["id"]]["events"] = _status_changes(node, project_number)
+        nodes = [node for node in data.get("nodes") or [] if node and node.get("id") in by_id]
+        for node in nodes:
+            by_id[node["id"]]["events"] = _status_changes(node, project_number)
+        if len(nodes) == TIMELINE_BATCH_SIZE and not any(by_id[node["id"]]["events"] for node in nodes):
+            log.warning("No status changes returned for a full batch of %d recently changed issues on board #%d; "
+                        "GitHub may be dropping events again (see TIMELINE_BATCH_SIZE)", len(nodes), project_number)
 
 
 def _status_changes(issue_node: Dict[str, Any], project_number: int) -> List[StatusChange]:
@@ -341,8 +396,7 @@ def _status_changes(issue_node: Dict[str, Any], project_number: int) -> List[Sta
 
 def fetch_board(repo: Dict[str, Any], history_since: datetime) -> List[Dict[str, Any]]:
     items = fetch_project_issues_for_repo(repo["project_number"])
-    if repo.get("qa"):
-        attach_status_events(items, repo["project_number"], history_since)
+    attach_status_events(items, repo["project_number"], history_since)
     return items
 
 
@@ -359,6 +413,7 @@ def count_queries(repo_name: str, windows: Sequence[int], now: datetime) -> Dict
         "prs_open": f"{repo} is:pr is:open",
         "prs_draft": f"{repo} is:pr is:open draft:true",
         "prs_approved": f"{repo} is:pr is:open review:approved",
+        "unboarded_open": f"{repo} {UNBOARDED_ISSUE} is:open",
     }
     for days in windows:
         since = now - timedelta(days=days)
@@ -369,6 +424,10 @@ def count_queries(repo_name: str, windows: Sequence[int], now: datetime) -> Dict
         queries[f"issues_created_{days}d"] = f"{repo} is:issue created:>={_search_time(since)}"
         queries[f"issues_created_prev_{days}d"] = f"{repo} is:issue created:{previous}"
         queries[f"bugs_created_{days}d"] = f"{repo} is:issue label:{BUG_LABEL} created:>={_search_time(since)}"
+        queries[f"unboarded_added_{days}d"] = f"{repo} {UNBOARDED_ISSUE} is:open created:>={_search_time(since)}"
+        queries[f"unboarded_left_{days}d"] = (
+            f"{repo} {UNBOARDED_ISSUE} created:<{_search_time(since)} closed:>={_search_time(since)}"
+        )
     return queries
 
 
@@ -484,6 +543,34 @@ def qa_row(
     return row
 
 
+def started_statuses(repo: Dict[str, Any]) -> List[str]:
+    """Every Status that takes an issue out of the product backlog: picked up, in QA, or closed."""
+    qa = repo.get("qa") or {}
+    return repo["in_development"] + repo["closed"] + [status for group in qa.values() for status in group]
+
+
+def backlog_row(
+    items: List[Dict[str, Any]], repo: Dict[str, Any], counts: Dict[str, int], days: int, now: datetime
+) -> Dict[str, int]:
+    """
+    The product backlog now and `days` ago: the board's not-started issues plus
+    the repo's open issues that are on no board. An issue that joined the board
+    during the window is counted by the board from the day it was opened, so
+    the two parts never overlap.
+    """
+    board = qa_metrics.product_backlog_change(items, started_statuses(repo), now - timedelta(days=days), now)
+    unboarded = counts.get("unboarded_open", 0)
+    unboarded_added = counts.get(f"unboarded_added_{days}d", 0)
+    unboarded_left = counts.get(f"unboarded_left_{days}d", 0)
+    return {
+        "backlog_issues": board.now + unboarded,
+        "backlog_issues_prev": board.before + unboarded - unboarded_added + unboarded_left,
+        "backlog_added": board.added + unboarded_added,
+        "backlog_left": board.left + unboarded_left,
+        "backlog_unboarded": unboarded,
+    }
+
+
 def release_row(release: Optional[Release], now: datetime) -> Dict[str, Any]:
     if release is None:
         return {"days_since_last_release": None, "last_release_at": None, "release_version": None, "release_source": None}
@@ -517,7 +604,9 @@ def build_repo_row(repo: Dict[str, Any], days: int, inputs: SummaryInputs) -> Di
         "issues_created_prev": counts.get(f"issues_created_prev_{days}d", 0),
         "bugs_created": counts.get(f"bugs_created_{days}d", 0),
     }
-    row.update(qa_row(inputs.items_by_repo.get(short_name, []), repo.get("qa"), days, inputs.fetched_at, repo["name"]))
+    items = inputs.items_by_repo.get(short_name, [])
+    row.update(backlog_row(items, repo, counts, days, inputs.fetched_at))
+    row.update(qa_row(items, repo.get("qa"), days, inputs.fetched_at, repo["name"]))
     row["issues_new"] = _new_issue_count(row["issues_created"], row["issues_found_by_qa"])
     row["issues_new_prev"] = _new_issue_count(row["issues_created_prev"], row["issues_found_by_qa_prev"])
     row.update(release_row(inputs.releases_by_repo.get(short_name), inputs.fetched_at))
@@ -530,9 +619,11 @@ def generate_report(lookback_days: int, inputs: SummaryInputs) -> List[Dict[str,
     rows = [build_repo_row(repo, lookback_days, inputs) for repo in REPOS]
     for row in rows:
         log.info(
-            "  %s (%dd): PRs merged=%s (prev %s), open=%s; new issues=%s (prev %s; %s filed, %s by QA), "
+            "  %s (%dd): PRs merged=%s (prev %s), open=%s; backlog=%s (was %s, +%s -%s); "
+            "new issues=%s (prev %s; %s filed, %s by QA), "
             "QA failed=%s of %s tested; ready for QA=%s (7d ago %s, oldest %sd); days since release=%s",
             row["display_name"], lookback_days, row["prs_merged"], row["prs_merged_prev"], row["prs_open"],
+            row["backlog_issues"], row["backlog_issues_prev"], row["backlog_added"], row["backlog_left"],
             row["issues_new"], row["issues_new_prev"], row["issues_created"], row["issues_found_by_qa"],
             row["issues_qa_failed"], row["issues_qa_tested"], row["issues_ready_for_qa"], row["ready_for_qa_7d_ago"],
             row["qa_backlog_oldest_days"], row["days_since_last_release"],
@@ -579,11 +670,14 @@ def write_backlog_csv(results: List[Dict[str, Any]], output_file: str) -> None:
 
 def log_totals(days: int, results: List[Dict[str, Any]]) -> None:
     log.info(
-        "Totals (%dd): PRs merged=%s, open=%s; new issues=%s, found by QA=%s, QA failed=%s of %s tested; "
+        "Totals (%dd): PRs merged=%s, open=%s; backlog=%s (was %s); new issues=%s, found by QA=%s, "
+        "QA failed=%s of %s tested; "
         "ready for QA=%s",
         days,
         sum(row["prs_merged"] for row in results),
         sum(row["prs_open"] for row in results),
+        sum(row["backlog_issues"] for row in results),
+        sum(row["backlog_issues_prev"] for row in results),
         sum(row["issues_new"] for row in results),
         qa_metrics.sum_optional(row["issues_found_by_qa"] for row in results),
         qa_metrics.sum_optional(row["issues_qa_failed"] for row in results),

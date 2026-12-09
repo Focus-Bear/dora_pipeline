@@ -15,6 +15,11 @@ def row(name, **values):
         "issues_new": 0,
         "issues_found_by_qa": None,
         "issues_moved_to_ready_for_qa": None,
+        "backlog_issues": 0,
+        "backlog_issues_prev": 0,
+        "backlog_added": 0,
+        "backlog_left": 0,
+        "backlog_unboarded": 0,
         "issues_ready_for_qa": None,
         "ready_for_qa_1d_ago": None,
         "ready_for_qa_7d_ago": None,
@@ -43,29 +48,33 @@ def waiting(number, age_days):
     )
 
 
-BACKLOG = dict(
+QA_BACKLOG = dict(
     issues_ready_for_qa=59, ready_for_qa_1d_ago=61, ready_for_qa_7d_ago=48, qa_backlog_median_days=54,
     qa_backlog_oldest_days=1210, qa_backlog=[waiting(750, 1210), waiting(759, 1204), waiting(776, 1191), waiting(800, 9)],
     days_since_last_release=69, release_version="3.35.535",
 )
 MAC_WEEK = row(
     "Mac", prs_open=12, prs_merged=15, issues_created=16, issues_new=13, issues_found_by_qa=3,
-    issues_moved_to_ready_for_qa=9, issues_qa_completed=35, issues_qa_failed=5, issues_qa_tested=40, **BACKLOG,
+    issues_moved_to_ready_for_qa=9, issues_qa_completed=35, issues_qa_failed=5, issues_qa_tested=40, backlog_issues=355,
+    backlog_issues_prev=345, backlog_added=13, backlog_left=3, backlog_unboarded=54, **QA_BACKLOG,
 )
 MAC_DAY = row(
     "Mac", prs_open=12, prs_merged=2, issues_created=1, issues_new=1, issues_found_by_qa=0,
-    issues_moved_to_ready_for_qa=1, issues_qa_completed=4, issues_qa_failed=1, issues_qa_tested=5, **BACKLOG,
+    issues_moved_to_ready_for_qa=1, issues_qa_completed=4, issues_qa_failed=1, issues_qa_tested=5, backlog_issues=355,
+    backlog_issues_prev=353, backlog_added=2, backlog_left=0, backlog_unboarded=54, **QA_BACKLOG,
 )
 # Most of the web board's new issues are bugs QA filed straight into QA Failed.
 WEB_WEEK = row(
     "Web Dashboard", prs_open=136, prs_merged=51, issues_created=60, issues_new=4, issues_found_by_qa=56,
     issues_moved_to_ready_for_qa=20, issues_qa_completed=60, issues_qa_failed=19, issues_qa_tested=79,
     issues_ready_for_qa=82, ready_for_qa_1d_ago=80, ready_for_qa_7d_ago=146, qa_backlog_oldest_days=957,
+    backlog_issues=146, backlog_issues_prev=151, backlog_added=2, backlog_left=7,
 )
 WEB_DAY = row(
     "Web Dashboard", prs_open=136, prs_merged=3, issues_created=2, issues_new=0, issues_found_by_qa=2,
     issues_moved_to_ready_for_qa=0, issues_qa_completed=0, issues_qa_failed=0, issues_qa_tested=0,
     issues_ready_for_qa=82, ready_for_qa_1d_ago=80, ready_for_qa_7d_ago=146, qa_backlog_oldest_days=957,
+    backlog_issues=146, backlog_issues_prev=147, backlog_added=0, backlog_left=1,
 )
 LINUX_WEEK = row(
     "Linux", prs_open=4, issues_ready_for_qa=0, ready_for_qa_1d_ago=0, ready_for_qa_7d_ago=0,
@@ -75,8 +84,10 @@ LINUX_DAY = row(
     "Linux", prs_open=4, issues_ready_for_qa=0, ready_for_qa_1d_ago=0, ready_for_qa_7d_ago=0,
     issues_moved_to_ready_for_qa=0, issues_qa_completed=0, issues_qa_tested=0, days_since_last_release=95,
 )
-EXTENSION_WEEK = row("Browser Extension", prs_open=7, issues_created=1, issues_new=1)
-EXTENSION_DAY = row("Browser Extension", prs_open=7)
+EXTENSION_WEEK = row(
+    "Browser Extension", prs_open=7, issues_created=1, issues_new=1, backlog_issues=6, backlog_issues_prev=20, backlog_left=14,
+)
+EXTENSION_DAY = row("Browser Extension", prs_open=7, backlog_issues=6, backlog_issues_prev=6)
 
 WEEK = [WEB_WEEK, MAC_WEEK, LINUX_WEEK, EXTENSION_WEEK]
 DAY = [WEB_DAY, MAC_DAY, LINUX_DAY, EXTENSION_DAY]
@@ -87,14 +98,17 @@ class MessageTests(unittest.TestCase):
         self.message = cliq_notify.build_daily_message(DAY, WEEK, 7)
 
     def test_sections_in_order(self):
-        headings = ("*1. Dev velocity*", "*2. QA velocity*", "*3. New issues vs QA failed*", "*4. QA backlog*", "_Appendix")
+        headings = (
+            "*1. Dev velocity*", "*2. Product backlog*", "*3. QA velocity*", "*4. New issues vs QA failed*",
+            "*5. QA backlog*", "_Appendix",
+        )
         positions = [self.message.index(heading) for heading in headings]
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn("prev", self.message)
 
     def test_legend_explains_every_figure(self):
         self.assertIn("_Each figure is *last 24 hours / last 7 days*._", self.message)
-        for term in ("*merged*", "*to QA*", "*tested*", "*new issues*", "*QA failed*", "*waiting*"):
+        for term in ("*merged*", "*to QA*", "*not started*", "*tested*", "*new issues*", "*QA failed*", "*waiting*"):
             self.assertIn(term + " = ", self.message)
 
     def test_dev_velocity_shows_24_hours_and_7_days(self):
@@ -103,15 +117,34 @@ class MessageTests(unittest.TestCase):
         # No QA board, so no "to QA".
         self.assertIn("• *Browser Extension* — merged 0 / 0 · 7 open", self.message)
 
+    def test_product_backlog_shows_24_hours_and_7_days(self):
+        self.assertIn(
+            "*2. Product backlog* — 507 open issues not started (↑1 vs 24h ago, ↓9 vs 7d ago) · added 2 / 15 · "
+            "started or closed 1 / 24 · 54 on no board",
+            self.message,
+        )
+        self.assertIn(
+            "• *Mac* — 355 not started (↑2 vs 24h ago, ↑10 vs 7d ago) · added 2 / 13 · started or closed 0 / 3", self.message
+        )
+        self.assertIn(
+            "• *Browser Extension* — 6 not started (→ vs 24h ago, ↓14 vs 7d ago) · added 0 / 0 · started or closed 0 / 14",
+            self.message,
+        )
+        self.assertNotIn("*Linux* — 0 not started", self.message)
+        self.assertIn(cliq_notify.BACKLOG_DEFINITION, self.message)
+
+    def test_product_backlog_window_follows_the_report_window(self):
+        self.assertIn("(↑1 vs 24h ago, ↓9 vs 30d ago)", cliq_notify.build_daily_message(DAY, WEEK, 30))
+
     def test_qa_velocity_shows_24_hours_and_7_days(self):
-        self.assertIn("*2. QA velocity* — tested 5 / 121 · passed 4 / 97 · failed 1 / 24", self.message)
+        self.assertIn("*3. QA velocity* — tested 5 / 121 · passed 4 / 97 · failed 1 / 24", self.message)
         self.assertIn("• *Web Dashboard* — tested 0 / 79 · passed 0 / 60 · failed 0 / 19", self.message)
         self.assertIn("• *Linux* — tested 0 / 2 · passed 0 / 2 · no QA Failed column", self.message)
         self.assertNotIn("*Browser Extension* — tested", self.message)
 
     def test_new_issues_are_separate_from_qa_failed(self):
         self.assertIn(
-            "*3. New issues vs QA failed* — new issues 1 / 18 · QA failed 3 / 83 (7d: 24 failed re-test, 59 found by QA)",
+            "*4. New issues vs QA failed* — new issues 1 / 18 · QA failed 3 / 83 (7d: 24 failed re-test, 59 found by QA)",
             self.message,
         )
         self.assertIn(
@@ -124,7 +157,7 @@ class MessageTests(unittest.TestCase):
 
     def test_qa_backlog_compares_with_24_hours_and_7_days_ago(self):
         self.assertIn(
-            "*4. QA backlog* — 141 waiting in Ready for QA (→ vs 24h ago, ↓53 vs 7d ago) · oldest waiting 1210d",
+            "*5. QA backlog* — 141 waiting in Ready for QA (→ vs 24h ago, ↓53 vs 7d ago) · oldest waiting 1210d",
             self.message,
         )
         self.assertIn(
@@ -151,7 +184,8 @@ class MessageTests(unittest.TestCase):
         self.assertNotIn("QA velocity", message)
         self.assertNotIn("QA backlog", message)
         self.assertNotIn("Appendix", message)
-        self.assertIn("*3. New issues vs QA failed* — new issues 0 / 1 · QA failed – / –", message)
+        self.assertIn("*4. New issues vs QA failed* — new issues 0 / 1 · QA failed – / –", message)
+        self.assertIn("*2. Product backlog* — 6 open issues not started (→ vs 24h ago, ↓14 vs 7d ago)", message)
 
     def test_missing_24_hour_row_shows_unknown(self):
         message = cliq_notify.build_daily_message([], [MAC_WEEK], 7)

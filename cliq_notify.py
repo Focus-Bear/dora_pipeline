@@ -7,12 +7,15 @@ repo_summary.py. Every figure is shown as "last 24 hours / last N days"
 (default 7), per repo plus totals:
 
   1. Dev velocity    — PRs merged, issues moved to Ready for QA, PRs open now
-  2. QA velocity     — fixes QA finished re-testing, split into passed / failed
-  3. New issues vs QA failed
+  2. Product backlog — open issues nobody has started, the change vs 24 h and
+                       N days ago, and how many were added and how many were
+                       started or closed
+  3. QA velocity     — fixes QA finished re-testing, split into passed / failed
+  4. New issues vs QA failed
                      — new issues (not counting bugs QA found) next to QA
                        failed (fixes that failed re-test + bugs QA filed
                        straight into QA Failed)
-  4. QA backlog      — issues in each board's Ready for QA column now, the
+  5. QA backlog      — issues in each board's Ready for QA column now, the
                        change vs 24 h and 7 days ago, the median wait and the
                        oldest issues
   Appendix           — days since each repo's last release
@@ -81,6 +84,10 @@ TOTAL_KEY = "total"
 
 INLINE_SEPARATOR = " · "
 WINDOW_SEPARATOR = " / "
+BACKLOG_DEFINITION = (
+    "_Backlog = open issues nobody has started: not in an in-progress, code review, QA or done column. "
+    "Down means we are getting through it._"
+)
 
 log = logging.getLogger("cliq_notify")
 
@@ -189,7 +196,43 @@ def build_velocity_section(repos: List[RepoWindows]) -> List[str]:
     return [header] + [_repo_line(repo, _velocity_parts(repo)) for repo in active]
 
 
-# ---------- 2. QA velocity ----------
+# ---------- 2. Product backlog ----------
+
+def _product_backlog_trend(repo: RepoWindows, window_days: int) -> str:
+    """"(↓2 vs 24h ago, ↑5 vs 7d ago)" for the not-started count; each row's prev is the backlog at its window's start."""
+    now = _optional(repo.window, "backlog_issues")
+    return "({} vs 24h ago, {} vs {}d ago)".format(
+        trend_label(now, _optional(repo.day, "backlog_issues_prev")),
+        trend_label(now, _optional(repo.window, "backlog_issues_prev")),
+        window_days,
+    )
+
+
+def _product_backlog_flow(repo: RepoWindows) -> List[str]:
+    return ["added " + _both(repo, _key("backlog_added")), "started or closed " + _both(repo, _key("backlog_left"))]
+
+
+def _product_backlog_parts(repo: RepoWindows, window_days: int) -> List[str]:
+    waiting = "{} not started {}".format(_show(_optional(repo.window, "backlog_issues")), _product_backlog_trend(repo, window_days))
+    return [waiting] + _product_backlog_flow(repo)
+
+
+def build_product_backlog_section(repos: List[RepoWindows], window_days: int) -> List[str]:
+    backlog_keys = ["backlog_issues", "backlog_issues_prev", "backlog_added", "backlog_left"]
+    totals = RepoWindows(
+        {key: sum_optional(_optional(repo.day, key) for repo in repos) for key in backlog_keys},
+        {key: sum_optional(_optional(repo.window, key) for repo in repos) for key in backlog_keys},
+    )
+    header = "*2. Product backlog* — {} open issues not started {}{}{}{}{} on no board".format(
+        _show(_optional(totals.window, "backlog_issues")), _product_backlog_trend(totals, window_days), INLINE_SEPARATOR,
+        INLINE_SEPARATOR.join(_product_backlog_flow(totals)), INLINE_SEPARATOR,
+        _show(sum_optional(_optional(repo.window, "backlog_unboarded") for repo in repos)),
+    )
+    active = [repo for repo in repos if _is_active(repo, [_key("backlog_issues"), _key("backlog_added"), _key("backlog_left")])]
+    return [header] + [_repo_line(repo, _product_backlog_parts(repo, window_days)) for repo in active] + [BACKLOG_DEFINITION]
+
+
+# ---------- 3. QA velocity ----------
 
 def _qa_velocity_parts(repo: RepoWindows) -> List[str]:
     parts = [
@@ -208,7 +251,7 @@ def build_qa_velocity_section(repos: List[RepoWindows]) -> List[str]:
     if not boards:
         return []
     with_failed = [repo for repo in boards if _has_failed_column(repo.window)]
-    header = "*2. QA velocity* — tested {}{}passed {}{}failed {}".format(
+    header = "*3. QA velocity* — tested {}{}passed {}{}failed {}".format(
         _total_both(boards, _key("issues_qa_tested")), INLINE_SEPARATOR,
         _total_both(boards, _key("issues_qa_completed")), INLINE_SEPARATOR,
         _total_both(with_failed, _key("issues_qa_failed")),
@@ -217,7 +260,7 @@ def build_qa_velocity_section(repos: List[RepoWindows]) -> List[str]:
     return [header] + [_repo_line(repo, _qa_velocity_parts(repo)) for repo in active]
 
 
-# ---------- 3. New issues vs QA failed ----------
+# ---------- 4. New issues vs QA failed ----------
 
 def qa_failed_count(row: Row) -> Optional[int]:
     """Fixes that failed QA re-test plus bugs QA filed straight into QA Failed."""
@@ -247,7 +290,7 @@ def _quality_parts(repo: RepoWindows, window_days: int) -> List[str]:
 def build_quality_section(repos: List[RepoWindows], window_days: int) -> List[str]:
     with_failed = [repo for repo in repos if _has_failed_column(repo.window)]
     window_totals = {key: sum_optional(_optional(repo.window, key) for repo in with_failed) for key in QA_FAILED_KEYS}
-    header = "*3. New issues vs QA failed* — new issues {}{}QA failed {}{}".format(
+    header = "*4. New issues vs QA failed* — new issues {}{}QA failed {}{}".format(
         _total_both(repos, _new_issues), INLINE_SEPARATOR,
         _total_both(with_failed, qa_failed_count), _qa_failed_breakdown(window_totals, window_days),
     )
@@ -255,7 +298,7 @@ def build_quality_section(repos: List[RepoWindows], window_days: int) -> List[st
     return [header] + [_repo_line(repo, _quality_parts(repo, window_days)) for repo in active]
 
 
-# ---------- 4. QA backlog ----------
+# ---------- 5. QA backlog ----------
 
 def _backlog_issue_link(entry: BacklogEntry) -> str:
     label = "#{}".format(entry.number) if entry.number is not None else "?"
@@ -291,7 +334,7 @@ def build_backlog_section(rows: List[Row]) -> List[str]:
     totals = {key: sum_optional(_optional(row, key) for row in boards) for key in BACKLOG_KEYS}
     waiting = totals["issues_ready_for_qa"]
     oldest = max((_int(row, "qa_backlog_oldest_days") for row in boards), default=0)
-    lines = ["*4. QA backlog* — {} waiting in Ready for QA {}{}oldest waiting {}d".format(
+    lines = ["*5. QA backlog* — {} waiting in Ready for QA {}{}oldest waiting {}d".format(
         _show(waiting), _backlog_trend(waiting, totals), INLINE_SEPARATOR, oldest
     )]
     lines.extend(_backlog_repo_line(row) for row in boards)
@@ -318,6 +361,7 @@ def build_legend(window_days: int) -> List[str]:
     return [
         "_Each figure is *last 24 hours / last {} days*._".format(window_days),
         "_Key: *merged* = PRs merged · *to QA* = issues devs moved to Ready for QA · "
+        "*not started* = open issues nobody has picked up yet, with how many were *added* and *started or closed* · "
         "*tested* = fixes QA finished re-testing, split into *passed* and *failed* · "
         "*new issues* = issues filed by anyone, not counting bugs QA found · "
         "*QA failed* = fixes that failed re-test plus bugs QA found and filed straight into QA Failed · "
@@ -332,6 +376,7 @@ def build_daily_message(day_rows: List[Row], window_rows: List[Row], window_days
     lines.extend(build_legend(window_days))
     for block in (
         build_velocity_section(repos),
+        build_product_backlog_section(repos, window_days),
         build_qa_velocity_section(repos),
         build_quality_section(repos, window_days),
         build_backlog_section(window_rows),

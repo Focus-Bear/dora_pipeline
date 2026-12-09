@@ -1,9 +1,9 @@
 name: TEST - Cliq Daily Update
 
-# Manually post the dev report (dev velocity, QA velocity, new issues vs QA
-# failed, QA backlog) to Zoho Cliq #scrum without running the full ~45m
-# pipeline. Shows the last 24 hours next to the chosen window and posts via the
-# Cliq bot webhook.
+# Manually post the dev report (dev velocity, product backlog, QA velocity,
+# new issues vs QA failed, QA backlog) to Zoho Cliq #scrum without running the
+# full ~45m pipeline. Shows the last 24 hours next to the chosen window and
+# posts via the Cliq bot webhook.
 
 on:
   workflow_dispatch:

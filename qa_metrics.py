@@ -1,5 +1,5 @@
 """
-Pure calculations for the QA, QA-backlog and release-velocity metrics.
+Pure calculations for the product-backlog, QA, QA-backlog and release-velocity metrics.
 
 Nothing in here touches the network, so every function can be unit-tested
 with hand-built inputs (see tests/test_qa_metrics.py).
@@ -7,11 +7,12 @@ with hand-built inputs (see tests/test_qa_metrics.py).
 A board item, as produced by repo_summary.fetch_project_issues_for_repo, is a
 dict with at least:
     number, title, url, repository   the issue, for the QA backlog listing
+    issue_created_at   datetime the issue was opened (or None)
+    issue_closed_at    datetime the issue was closed; None while it is open
     status             current Status option name (or None)
     status_updated_at  datetime the current Status value was set (or None)
     item_created_at    datetime the issue was added to the board (or None)
     item_updated_at    datetime any field on the board item last changed (or None)
-    issue_created_at   datetime the issue itself was filed (or None)
     events             list of StatusChange, oldest first, for changes made
                        since the event-history cutoff; None when the history
                        was not fetched (the item has not changed since then)
@@ -207,6 +208,71 @@ def count_filed_into(
     items: Iterable[Dict[str, Any]], statuses: Sequence[str], since: datetime, until: Optional[datetime] = None
 ) -> int:
     return sum(1 for item in items if filed_into(item, statuses, since, until))
+
+
+def was_open_at(item: Dict[str, Any], at: datetime) -> bool:
+    """Whether the issue existed and was not closed at time `at`."""
+    created = item.get("issue_created_at")
+    if created and created > at:
+        return False
+    closed = item.get("issue_closed_at")
+    return closed is None or closed > at
+
+
+def backlog_status_at(item: Dict[str, Any], at: datetime) -> Optional[str]:
+    """
+    The Status to judge the item's backlog membership by at time `at`.
+
+    Like status_at, except that a status changed since `at` with no recorded
+    history is taken to be the current one. Guessing "unknown" there would put
+    every such issue in the earlier backlog and report progress that did not
+    happen.
+    """
+    known = status_at(item, at)
+    if known is not None:
+        return known
+    board_joined = item.get("item_created_at")
+    if board_joined and board_joined > at:
+        return None
+    if any(change.at > at for change in item.get("events") or []):
+        return None
+    return item.get("status")
+
+
+def in_product_backlog_at(item: Dict[str, Any], started_statuses: Sequence[str], at: datetime) -> bool:
+    """
+    Whether the issue was waiting in the product backlog at time `at`: open,
+    and not in one of `started_statuses` (the board's in-development, QA and
+    closed columns). An open issue with no Status, or not on the board yet,
+    is backlog too: nobody has picked it up.
+    """
+    return was_open_at(item, at) and backlog_status_at(item, at) not in set(started_statuses)
+
+
+@dataclass(frozen=True)
+class BacklogChange:
+    """The product backlog at the end of a window, compared with its start."""
+
+    now: int
+    before: int
+    added: int
+    left: int
+
+
+def product_backlog_change(
+    items: Iterable[Dict[str, Any]], started_statuses: Sequence[str], since: datetime, now: datetime
+) -> BacklogChange:
+    """Backlog size at `now` and at `since`, and how many issues joined and left it in between."""
+    membership = [
+        (in_product_backlog_at(item, started_statuses, since), in_product_backlog_at(item, started_statuses, now))
+        for item in items
+    ]
+    return BacklogChange(
+        now=sum(1 for _, is_in in membership if is_in),
+        before=sum(1 for was_in, _ in membership if was_in),
+        added=sum(1 for was_in, is_in in membership if is_in and not was_in),
+        left=sum(1 for was_in, is_in in membership if was_in and not is_in),
+    )
 
 
 def waiting_since(item: Dict[str, Any]) -> Optional[datetime]:
