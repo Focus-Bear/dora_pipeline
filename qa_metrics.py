@@ -184,6 +184,32 @@ def count_tested(
     )
 
 
+def first_status(item: Dict[str, Any]) -> Optional[str]:
+    """The Status the item was given when it joined the board (its current one when it never changed)."""
+    events = item.get("events") or []
+    if events:
+        return events[0].previous or events[0].current
+    return item.get("status")
+
+
+def filed_into(item: Dict[str, Any], statuses: Sequence[str], since: datetime, until: Optional[datetime] = None) -> bool:
+    """
+    Whether the issue was created in the window and went straight into one of
+    `statuses` — e.g. a bug QA found and filed directly into QA Failed. Such an
+    issue is a QA result, not new work reported by users or the team.
+    """
+    created = item.get("issue_created_at")
+    if created is None or not _in_window(created, since, until):
+        return False
+    return first_status(item) in set(statuses)
+
+
+def count_filed_into(
+    items: Iterable[Dict[str, Any]], statuses: Sequence[str], since: datetime, until: Optional[datetime] = None
+) -> int:
+    return sum(1 for item in items if filed_into(item, statuses, since, until))
+
+
 def was_open_at(item: Dict[str, Any], at: datetime) -> bool:
     """Whether the issue existed and was not closed at time `at`."""
     created = item.get("issue_created_at")

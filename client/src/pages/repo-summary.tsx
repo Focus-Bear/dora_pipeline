@@ -31,9 +31,10 @@ interface RepoMetrics {
   prsApproved: number;
   prsMerged: number;
   prsMergedPrev: number;
-  issuesCreated: number;
-  issuesCreatedPrev: number;
-  bugsCreated: number;
+  // New issues exclude bugs QA filed straight into QA Failed, which are counted as found by QA.
+  issuesNew: number;
+  issuesNewPrev: number;
+  issuesFoundByQA: number | null;
   backlogIssues: number;
   backlogIssuesPrev: number;
   backlogAdded: number;
@@ -87,9 +88,10 @@ function parseCSV(csvText: string): RepoMetrics[] {
       prsApproved: parseInteger(row["prs_approved"]),
       prsMerged: parseInteger(row["prs_merged"]),
       prsMergedPrev: parseInteger(row["prs_merged_prev"]),
-      issuesCreated: parseInteger(row["issues_created"]),
-      issuesCreatedPrev: parseInteger(row["issues_created_prev"]),
-      bugsCreated: parseInteger(row["bugs_created"]),
+      // CSVs written before issues_new existed only have issues_created.
+      issuesNew: parseOptionalInt(row["issues_new"]) ?? parseInteger(row["issues_created"]),
+      issuesNewPrev: parseOptionalInt(row["issues_new_prev"]) ?? parseInteger(row["issues_created_prev"]),
+      issuesFoundByQA: parseOptionalInt(row["issues_found_by_qa"]),
       backlogIssues: parseInteger(row["backlog_issues"]),
       backlogIssuesPrev: parseInteger(row["backlog_issues_prev"]),
       backlogAdded: parseInteger(row["backlog_added"]),
@@ -168,9 +170,10 @@ interface SectionFigures {
   prsApproved: number;
   prsMerged: number;
   prsMergedPrev: number;
-  issuesCreated: number;
-  issuesCreatedPrev: number;
-  bugsCreated: number;
+  // New issues exclude bugs QA filed straight into QA Failed, which are counted as found by QA.
+  issuesNew: number;
+  issuesNewPrev: number;
+  issuesFoundByQA: number | null;
   backlogIssues: number;
   backlogIssuesPrev: number;
   backlogAdded: number;
@@ -222,7 +225,7 @@ function ProductBacklogTiles({ figures, timePeriod }: { figures: SectionFigures;
         value={backlogFlow(figures.backlogAdded, figures.backlogLeft)}
         icon={ListChecks}
         color={figures.backlogLeft >= figures.backlogAdded ? "text-green-600" : "text-destructive"}
-        detail={`${plural(figures.issuesCreated, "new issue")} filed (${previousDetail(figures.issuesCreatedPrev)}) · ${plural(figures.bugsCreated, "bug")}`}
+        detail={`${plural(figures.issuesNew, "new issue")} filed (${previousDetail(figures.issuesNewPrev)}) · ${showValue(figures.issuesFoundByQA)} more found by QA`}
       />
     </>
   );
@@ -317,9 +320,9 @@ function summarise(metrics: RepoMetrics[]): SectionFigures {
     prsApproved: sum((repo) => repo.prsApproved),
     prsMerged: sum((repo) => repo.prsMerged),
     prsMergedPrev: sum((repo) => repo.prsMergedPrev),
-    issuesCreated: sum((repo) => repo.issuesCreated),
-    issuesCreatedPrev: sum((repo) => repo.issuesCreatedPrev),
-    bugsCreated: sum((repo) => repo.bugsCreated),
+    issuesNew: sum((repo) => repo.issuesNew),
+    issuesNewPrev: sum((repo) => repo.issuesNewPrev),
+    issuesFoundByQA: sumOptional((repo) => repo.issuesFoundByQA),
     backlogIssues: sum((repo) => repo.backlogIssues),
     backlogIssuesPrev: sum((repo) => repo.backlogIssuesPrev),
     backlogAdded: sum((repo) => repo.backlogAdded),
