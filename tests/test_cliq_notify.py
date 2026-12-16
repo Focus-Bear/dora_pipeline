@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime
+from unittest.mock import Mock, patch
 
 import cliq_notify
 from qa_metrics import UTC, BacklogEntry
@@ -201,3 +202,33 @@ class QaFailedCountTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PostUrlTests(unittest.TestCase):
+    def test_channel_message_url_posts_as_the_bot_to_the_named_channel(self):
+        with patch.multiple(
+            cliq_notify,
+            CLIQ_API_BASE="https://cliq.example/api/v2/",
+            CLIQ_BOT_NAME="ciupdates",
+            CLIQ_WEBHOOK_TOKEN="tok",
+        ):
+            self.assertEqual(
+                cliq_notify._channel_message_url("scrum"),
+                "https://cliq.example/api/v2/channelsbyname/scrum/message?bot_unique_name=ciupdates&zapikey=tok",
+            )
+
+    def test_falls_back_to_bot_incoming_when_direct_post_fails(self):
+        responses = [Mock(status_code=400, text="bad"), Mock(status_code=200, text="ok")]
+        with patch.multiple(cliq_notify, CLIQ_WEBHOOK_TOKEN="tok", CLIQ_WEBHOOK_URL=""), patch(
+            "cliq_notify.requests.post", side_effect=responses
+        ) as post:
+            self.assertTrue(cliq_notify.post_to_cliq("hi", "scrum"))
+        self.assertIn("/channelsbyname/scrum/message", post.call_args_list[0].args[0])
+        self.assertIn("/bots/", post.call_args_list[1].args[0])
+
+    def test_does_not_fall_back_when_direct_post_succeeds(self):
+        with patch.multiple(cliq_notify, CLIQ_WEBHOOK_TOKEN="tok", CLIQ_WEBHOOK_URL=""), patch(
+            "cliq_notify.requests.post", return_value=Mock(status_code=204, text="")
+        ) as post:
+            self.assertTrue(cliq_notify.post_to_cliq("hi", "scrum"))
+        self.assertEqual(post.call_count, 1)

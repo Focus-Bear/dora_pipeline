@@ -393,7 +393,9 @@ def build_daily_message(day_rows: List[Row], window_rows: List[Row], window_days
     return "\n".join(lines)
 
 
-def _webhook_url() -> str:
+def _bot_incoming_url() -> str:
+    """The bot's incoming webhook. Cliq answers 200 as soon as it accepts the message,
+    so whether it reaches a channel depends on the bot's own handler."""
     if CLIQ_WEBHOOK_URL:
         return CLIQ_WEBHOOK_URL
     return "{}/bots/{}/incoming?zapikey={}".format(
@@ -401,16 +403,15 @@ def _webhook_url() -> str:
     )
 
 
-def post_to_cliq(text: str, channel: Optional[str] = None) -> bool:
-    """Post a message to Cliq. Returns True on apparent success."""
-    if not CLIQ_WEBHOOK_TOKEN and not CLIQ_WEBHOOK_URL:
-        log.warning("CLIQ_WEBHOOK_TOKEN/CLIQ_WEBHOOK_URL not set; skipping Cliq post.")
-        return False
+def _channel_message_url(channel: str) -> str:
+    """Cliq's "post a message in a channel as a bot" endpoint (works with a webhook zapikey)."""
+    return "{}/channelsbyname/{}/message?bot_unique_name={}&zapikey={}".format(
+        CLIQ_API_BASE.rstrip("/"), channel, CLIQ_BOT_NAME, CLIQ_WEBHOOK_TOKEN
+    )
 
-    channel = channel or CLIQ_CHANNEL
-    url = _webhook_url()
-    payload = {"channel": channel, "text": text}
 
+def _post_json(url: str, payload: Dict[str, Any], path_name: str) -> bool:
+    """POST `payload`; log which path was used and the response body. True on a 2xx."""
     try:
         r = requests.post(
             url,
@@ -419,14 +420,32 @@ def post_to_cliq(text: str, channel: Optional[str] = None) -> bool:
             timeout=30,
         )
     except Exception as e:
-        log.error("Cliq request failed: %s", e)
+        log.error("Cliq %s request failed: %s", path_name, e)
         return False
 
-    if 200 <= r.status_code < 300:
-        log.info("Posted daily update to Cliq #%s (HTTP %d).", channel, r.status_code)
+    log.info("Cliq %s response: HTTP %d - %s", path_name, r.status_code, r.text[:300])
+    return 200 <= r.status_code < 300
+
+
+def post_to_cliq(text: str, channel: Optional[str] = None) -> bool:
+    """Post a message to a Cliq channel. Returns True on apparent success.
+
+    Posts straight to the channel; falls back to the bot's incoming webhook only if
+    that fails, because the webhook can return 200 without the message reaching the channel."""
+    if not CLIQ_WEBHOOK_TOKEN and not CLIQ_WEBHOOK_URL:
+        log.warning("CLIQ_WEBHOOK_TOKEN/CLIQ_WEBHOOK_URL not set; skipping Cliq post.")
+        return False
+
+    channel = channel or CLIQ_CHANNEL
+
+    if CLIQ_WEBHOOK_TOKEN and _post_json(_channel_message_url(channel), {"text": text}, "direct channel post"):
+        log.info("Posted daily update to Cliq #%s via direct channel post.", channel)
         return True
 
-    log.error("Cliq post failed: HTTP %d — %s", r.status_code, r.text[:300])
+    log.warning("Direct channel post unavailable or failed; falling back to the bot incoming webhook.")
+    if _post_json(_bot_incoming_url(), {"channel": channel, "text": text}, "bot incoming webhook"):
+        log.info("Posted daily update to Cliq #%s via bot incoming webhook.", channel)
+        return True
     return False
 
 
