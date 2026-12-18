@@ -2,8 +2,11 @@
 """
 Build the Focus Bear dev report and send it to Zoho Cliq (#scrum channel).
 
-This is the one script that produces the report; the numbers come from
-repo_summary.py. Every figure is shown as "last 24 hours / last N days"
+By default the message is a short exception report: which weekly goals
+(weekly_goals.json, from the OKR deck) are being missed, plus a dashboard link.
+`--detailed` sends the long per-repo report described below instead.
+
+The numbers come from repo_summary.py. Every figure is shown as "last 24 hours / last N days"
 (default 7), per repo plus totals:
 
   1. Dev velocity    — PRs merged, issues moved to Ready for QA, PRs open now
@@ -37,6 +40,7 @@ Configuration (env vars):
 CLI:
   python cliq_notify.py                              # fetch real data, build + send
   python cliq_notify.py --dry-run                    # build + print, do not send
+  python cliq_notify.py --detailed                   # the long per-repo report instead of the weekly-goals exception report
   python cliq_notify.py --days 14                    # a different longer window (24 h is always shown)
   python cliq_notify.py --dry-run --backlog-csv qa_backlog.csv
                                                      # also write the full QA backlog, oldest first
@@ -55,6 +59,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 import requests
 
 from qa_metrics import NOT_AVAILABLE, BacklogEntry, sum_optional, trend_label
+from weekly_goals import evaluate_goals, format_exception_report, load_goals
 
 if TYPE_CHECKING:
     from repo_summary import SummaryInputs
@@ -369,6 +374,12 @@ def build_legend(window_days: int) -> List[str]:
     ]
 
 
+def build_exception_message(window_rows: List[Row], window_days: int = DEFAULT_WINDOW_DAYS) -> str:
+    """The short Cliq message: only the weekly goals (weekly_goals.json) that are being missed."""
+    results = evaluate_goals(load_goals(), window_rows)
+    return format_exception_report(results, window_days, DORA_DASHBOARD_URL, _local_now().strftime("%a %d %b"))
+
+
 def build_daily_message(day_rows: List[Row], window_rows: List[Row], window_days: int = DEFAULT_WINDOW_DAYS) -> str:
     """The Cliq message from repo_summary rows (one per repo) for the last 24 hours and the longer window."""
     repos = pair_rows(day_rows, window_rows)
@@ -393,7 +404,9 @@ def build_daily_message(day_rows: List[Row], window_rows: List[Row], window_days
     return "\n".join(lines)
 
 
-def _webhook_url() -> str:
+def _bot_incoming_url() -> str:
+    """The bot's incoming webhook. Cliq answers 200 as soon as it accepts the message,
+    so whether it reaches a channel depends on the bot's own handler."""
     if CLIQ_WEBHOOK_URL:
         return CLIQ_WEBHOOK_URL
     return "{}/bots/{}/incoming?zapikey={}".format(
@@ -401,16 +414,15 @@ def _webhook_url() -> str:
     )
 
 
-def post_to_cliq(text: str, channel: Optional[str] = None) -> bool:
-    """Post a message to Cliq. Returns True on apparent success."""
-    if not CLIQ_WEBHOOK_TOKEN and not CLIQ_WEBHOOK_URL:
-        log.warning("CLIQ_WEBHOOK_TOKEN/CLIQ_WEBHOOK_URL not set; skipping Cliq post.")
-        return False
+def _channel_message_url(channel: str) -> str:
+    """Cliq's "post a message in a channel as a bot" endpoint (works with a webhook zapikey)."""
+    return "{}/channelsbyname/{}/message?bot_unique_name={}&zapikey={}".format(
+        CLIQ_API_BASE.rstrip("/"), channel, CLIQ_BOT_NAME, CLIQ_WEBHOOK_TOKEN
+    )
 
-    channel = channel or CLIQ_CHANNEL
-    url = _webhook_url()
-    payload = {"channel": channel, "text": text}
 
+def _post_json(url: str, payload: Dict[str, Any], path_name: str) -> bool:
+    """POST `payload`; log which path was used and the response body. True on a 2xx."""
     try:
         r = requests.post(
             url,
@@ -419,14 +431,32 @@ def post_to_cliq(text: str, channel: Optional[str] = None) -> bool:
             timeout=30,
         )
     except Exception as e:
-        log.error("Cliq request failed: %s", e)
+        log.error("Cliq %s request failed: %s", path_name, e)
         return False
 
-    if 200 <= r.status_code < 300:
-        log.info("Posted daily update to Cliq #%s (HTTP %d).", channel, r.status_code)
+    log.info("Cliq %s response: HTTP %d - %s", path_name, r.status_code, r.text[:300])
+    return 200 <= r.status_code < 300
+
+
+def post_to_cliq(text: str, channel: Optional[str] = None) -> bool:
+    """Post a message to a Cliq channel. Returns True on apparent success.
+
+    Posts straight to the channel; falls back to the bot's incoming webhook only if
+    that fails, because the webhook can return 200 without the message reaching the channel."""
+    if not CLIQ_WEBHOOK_TOKEN and not CLIQ_WEBHOOK_URL:
+        log.warning("CLIQ_WEBHOOK_TOKEN/CLIQ_WEBHOOK_URL not set; skipping Cliq post.")
+        return False
+
+    channel = channel or CLIQ_CHANNEL
+
+    if CLIQ_WEBHOOK_TOKEN and _post_json(_channel_message_url(channel), {"text": text}, "direct channel post"):
+        log.info("Posted daily update to Cliq #%s via direct channel post.", channel)
         return True
 
-    log.error("Cliq post failed: HTTP %d — %s", r.status_code, r.text[:300])
+    log.warning("Direct channel post unavailable or failed; falling back to the bot incoming webhook.")
+    if _post_json(_bot_incoming_url(), {"channel": channel, "text": text}, "bot incoming webhook"):
+        log.info("Posted daily update to Cliq #%s via bot incoming webhook.", channel)
+        return True
     return False
 
 
@@ -436,6 +466,7 @@ def send_daily_update(
     precomputed: Optional[Dict[int, List[Row]]] = None,
     dry_run: bool = False,
     backlog_csv: Optional[str] = None,
+    detailed: bool = False,
 ) -> str:
     """
     Build and send the Cliq report for the last 24 hours and the last `days` days.
@@ -458,7 +489,10 @@ def send_daily_update(
     if backlog_csv:
         write_backlog_csv(reports[days], backlog_csv)
 
-    message = build_daily_message(reports[DAY_WINDOW_DAYS], reports[days], days)
+    if detailed:
+        message = build_daily_message(reports[DAY_WINDOW_DAYS], reports[days], days)
+    else:
+        message = build_exception_message(reports[days], days)
     if dry_run:
         print(message)
         return message
@@ -492,6 +526,7 @@ def main():
         days=int(days_value) if days_value else DEFAULT_WINDOW_DAYS,
         dry_run="--dry-run" in args,
         backlog_csv=_option_value(args, "--backlog-csv"),
+        detailed="--detailed" in args,
     )
 
 
