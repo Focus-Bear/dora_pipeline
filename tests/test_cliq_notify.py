@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime
+from unittest.mock import Mock, patch
 
 import cliq_notify
 from qa_metrics import UTC, BacklogEntry
@@ -197,6 +198,53 @@ class QaFailedCountTests(unittest.TestCase):
         self.assertEqual(cliq_notify.qa_failed_count(MAC_WEEK), 8)
         self.assertEqual(cliq_notify.qa_failed_count(row("x", issues_qa_failed=2)), 2)
         self.assertIsNone(cliq_notify.qa_failed_count(EXTENSION_WEEK))
+
+
+class E2eSectionTests(unittest.TestCase):
+    def test_lists_repos_with_results_and_counts_passing(self):
+        rows = [
+            row("Mac", e2e_latest_passed=0, e2e_latest_url="https://gh/1", e2e_detail="0 of 3 nightly runs passed"),
+            row("Web Dashboard", e2e_latest_passed=1, e2e_latest_url="https://gh/2", e2e_detail="6 of 6 staging runs passed"),
+            row("Browser Extension"),
+        ]
+        lines = cliq_notify.build_e2e_section(rows, 7)
+        self.assertEqual(lines[0], "*6. E2E tests* — latest run passing in 1 of 2 repos (last 7 days)")
+        self.assertEqual(lines[1], "• *Mac* — ❌ [latest failed](https://gh/1) · 0 of 3 nightly runs passed")
+        self.assertEqual(lines[2], "• *Web Dashboard* — ✅ [latest passed](https://gh/2) · 6 of 6 staging runs passed")
+        self.assertEqual(len(lines), 3)
+
+    def test_no_results_no_section(self):
+        self.assertEqual(cliq_notify.build_e2e_section([row("Mac")], 7), [])
+
+
+class PostUrlTests(unittest.TestCase):
+    def test_channel_message_url_posts_as_the_bot_to_the_named_channel(self):
+        with patch.multiple(
+            cliq_notify,
+            CLIQ_API_BASE="https://cliq.example/api/v2/",
+            CLIQ_BOT_NAME="ciupdates",
+            CLIQ_WEBHOOK_TOKEN="tok",
+        ):
+            self.assertEqual(
+                cliq_notify._channel_message_url("scrum"),
+                "https://cliq.example/api/v2/channelsbyname/scrum/message?bot_unique_name=ciupdates&zapikey=tok",
+            )
+
+    def test_falls_back_to_bot_incoming_when_direct_post_fails(self):
+        responses = [Mock(status_code=400, text="bad"), Mock(status_code=200, text="ok")]
+        with patch.multiple(cliq_notify, CLIQ_WEBHOOK_TOKEN="tok", CLIQ_WEBHOOK_URL=""), patch(
+            "cliq_notify.requests.post", side_effect=responses
+        ) as post:
+            self.assertTrue(cliq_notify.post_to_cliq("hi", "scrum"))
+        self.assertIn("/channelsbyname/scrum/message", post.call_args_list[0].args[0])
+        self.assertIn("/bots/", post.call_args_list[1].args[0])
+
+    def test_does_not_fall_back_when_direct_post_succeeds(self):
+        with patch.multiple(cliq_notify, CLIQ_WEBHOOK_TOKEN="tok", CLIQ_WEBHOOK_URL=""), patch(
+            "cliq_notify.requests.post", return_value=Mock(status_code=204, text="")
+        ) as post:
+            self.assertTrue(cliq_notify.post_to_cliq("hi", "scrum"))
+        self.assertEqual(post.call_count, 1)
 
 
 if __name__ == "__main__":

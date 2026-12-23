@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import github_api
 import qa_metrics
+from e2e_results import E2eRun, e2e_row, fetch_e2e_runs
 from qa_metrics import UTC, StatusChange, parse_iso
 from release_velocity import (
     SOURCE_APP_STORE,
@@ -76,7 +77,8 @@ STANDARD_IN_DEVELOPMENT = ["In Progress", "Code review"]
 # everything that is NOT product backlog. The backlog is defined by exclusion
 # so the timeframe / version columns boards keep adding count without a change
 # here. `qa` is None for boards with no QA columns. `release` picks the signal
-# that best means "users got a new version" (see release_velocity.py).
+# that best means "users got a new version" (see release_velocity.py). `e2e` names
+# the workflow runs that are the repo's end-to-end suite (see e2e_results.py).
 REPOS: List[Dict[str, Any]] = [
     {
         "name": "Focus-Bear/web_dashboard",
@@ -91,6 +93,7 @@ REPOS: List[Dict[str, Any]] = [
             "testing": ["QA in Progress", "QA needs clarification", "For Dev QA"],
         },
         "release": {"kind": SOURCE_WORKFLOW, "workflows": ["s3-deployment-prod.yaml"], "branch": "main", "label": "prod deploy"},
+        "e2e": {"workflow": "e2e.yaml", "branch": "main", "event": "workflow_run", "jobs": ["Playwright e2e (staging)"], "label": "staging"},
     },
     {
         "name": "Focus-Bear/backend",
@@ -104,6 +107,10 @@ REPOS: List[Dict[str, Any]] = [
             "kind": SOURCE_WORKFLOW,
             "workflows": ["github-aws-prod-deployment.yaml", "github-aws-hotfix-deploy.yaml"],
             "label": "prod deploy",
+        },
+        "e2e": {
+            "workflow": "github-aws-prod-deployment.yaml", "branch": "main", "event": "push",
+            "jobs": ["smoke / smoke"], "label": "deploy smoke",
         },
     },
     {
@@ -121,6 +128,7 @@ REPOS: List[Dict[str, Any]] = [
         "closed": ["Cancelled/irrelevant"],
         "qa": {**STANDARD_QA, "testing": ["QA in Progress Android", "QA In Progress iOS", "For Dev QA"]},
         "release": {"kind": SOURCE_APP_STORE, "app_id": "1673296334"},
+        "e2e": {"workflow": "mobile-e2e.yml", "branch": "main", "event": "schedule", "jobs": ["ios-e2e", "android-e2e"], "label": "nightly"},
     },
     {
         "name": "Focus-Bear/Mac-App",
@@ -131,6 +139,10 @@ REPOS: List[Dict[str, Any]] = [
         "closed": ["QA unnecessary - outdated", "Cancelled/irrelevant"],
         "qa": STANDARD_QA,
         "release": {"kind": SOURCE_SPARKLE, "url": "https://downloads.focusbear.io/update/mac/new/latest-version.xml"},
+        "e2e": {
+            "workflow": "ui-tests.yml", "branch": "main-human-verified", "event": "schedule",
+            "jobs": ["XCUITest suite (macOS"], "label": "nightly",
+        },
     },
     {
         "name": "Focus-Bear/windows-app-v2",
@@ -141,6 +153,10 @@ REPOS: List[Dict[str, Any]] = [
         "closed": ["Closed Irrelevant"],
         "qa": STANDARD_QA,
         "release": {"kind": SOURCE_UPDATE_INI, "url": "https://downloads.focusbear.io/update/windows/update.ini"},
+        "e2e": {
+            "workflow": "build.yml", "branch": "main", "event": "schedule",
+            "jobs": ["build"], "step": "Run the UI suite", "label": "nightly",
+        },
     },
     {
         "name": "Focus-Bear/Linux-App",
@@ -182,6 +198,9 @@ CLIQ_WINDOWS_DAYS = (1, 7)
 # How far back the Ready for QA count is compared, in days.
 TREND_LOOKBACK_DAYS = [1, 7]
 DEFAULT_REPORT_DAYS = 30
+# E2E results cost one jobs request per run (a busy deploy workflow has several a day), so they
+# are fetched for at most this many days; longer windows report them as unknown.
+E2E_MAX_LOOKBACK_DAYS = 14
 
 PROJECT_ITEMS_PAGE_SIZE = 100
 # GitHub silently drops status-change events from larger batches: measured on
@@ -234,6 +253,10 @@ CSV_FIELDNAMES = [
     "issues_found_by_qa_prev",
     "issues_new",
     "issues_new_prev",
+    # Added with the e2e results (blank for windows longer than E2E_MAX_LOOKBACK_DAYS).
+    "e2e_runs",
+    "e2e_passed",
+    "e2e_latest_passed",
 ]
 
 BACKLOG_CSV_FIELDNAMES = ["board", "repository", "number", "title", "status", "age_days", "waiting_since", "url"]
@@ -297,6 +320,8 @@ class SummaryInputs:
     items_by_repo: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
     counts_by_repo: Dict[str, Dict[str, int]] = field(default_factory=dict)
     releases_by_repo: Dict[str, Optional[Release]] = field(default_factory=dict)
+    e2e_since: Optional[datetime] = None
+    e2e_by_repo: Dict[str, Optional[List[E2eRun]]] = field(default_factory=dict)
     errors_by_repo: Dict[str, str] = field(default_factory=dict)
 
 
@@ -452,7 +477,7 @@ def collect_inputs(windows: Sequence[int], now: datetime = NOW_UTC) -> SummaryIn
     """Fetch boards, counts and releases for every repo once; every report is built from this."""
     # Twice the longest window, so the previous window's QA moves are covered too.
     history_since = now - timedelta(days=max([2 * days for days in windows] + TREND_LOOKBACK_DAYS))
-    inputs = SummaryInputs(fetched_at=now)
+    inputs = SummaryInputs(fetched_at=now, e2e_since=now - timedelta(days=min(max(windows), E2E_MAX_LOOKBACK_DAYS)))
     for repo in REPOS:
         short_name = repo["short_name"]
         log.info("Fetching %s (board #%d)...", repo["name"], repo["project_number"])
@@ -463,6 +488,7 @@ def collect_inputs(windows: Sequence[int], now: datetime = NOW_UTC) -> SummaryIn
             log.error("Failed to fetch %s: %s", repo["name"], err)
             inputs.errors_by_repo[short_name] = str(err)
         inputs.releases_by_repo[short_name] = fetch_last_release(repo["name"], repo.get("release"))
+        inputs.e2e_by_repo[short_name] = fetch_e2e_runs(repo["name"], repo.get("e2e"), inputs.e2e_since)
         items = inputs.items_by_repo.get(short_name, [])
         log.info("  %d board issues, %d with status history", len(items),
                  sum(1 for item in items if item["events"] is not None))
@@ -587,6 +613,13 @@ def _new_issue_count(created: int, found_by_qa: Optional[int]) -> int:
     return max(0, created - (found_by_qa or 0))
 
 
+def _e2e_window_row(repo: Dict[str, Any], days: int, inputs: SummaryInputs) -> Dict[str, Any]:
+    since = inputs.fetched_at - timedelta(days=days)
+    covered = inputs.e2e_since is not None and since >= inputs.e2e_since
+    runs = inputs.e2e_by_repo.get(repo["short_name"]) if covered else None
+    return e2e_row(runs, repo.get("e2e"), since)
+
+
 def build_repo_row(repo: Dict[str, Any], days: int, inputs: SummaryInputs) -> Dict[str, Any]:
     short_name = repo["short_name"]
     counts = inputs.counts_by_repo.get(short_name, {})
@@ -610,6 +643,7 @@ def build_repo_row(repo: Dict[str, Any], days: int, inputs: SummaryInputs) -> Di
     row["issues_new"] = _new_issue_count(row["issues_created"], row["issues_found_by_qa"])
     row["issues_new_prev"] = _new_issue_count(row["issues_created_prev"], row["issues_found_by_qa_prev"])
     row.update(release_row(inputs.releases_by_repo.get(short_name), inputs.fetched_at))
+    row.update(_e2e_window_row(repo, days, inputs))
     if short_name in inputs.errors_by_repo:
         row["error"] = inputs.errors_by_repo[short_name]
     return row
