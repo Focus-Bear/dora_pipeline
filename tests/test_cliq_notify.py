@@ -200,8 +200,21 @@ class QaFailedCountTests(unittest.TestCase):
         self.assertIsNone(cliq_notify.qa_failed_count(EXTENSION_WEEK))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class E2eSectionTests(unittest.TestCase):
+    def test_lists_repos_with_results_and_counts_passing(self):
+        rows = [
+            row("Mac", e2e_latest_passed=0, e2e_latest_url="https://gh/1", e2e_detail="0 of 3 nightly runs passed"),
+            row("Web Dashboard", e2e_latest_passed=1, e2e_latest_url="https://gh/2", e2e_detail="6 of 6 staging runs passed"),
+            row("Browser Extension"),
+        ]
+        lines = cliq_notify.build_e2e_section(rows, 7)
+        self.assertEqual(lines[0], "*6. E2E tests* — latest run passing in 1 of 2 repos (last 7 days)")
+        self.assertEqual(lines[1], "• *Mac* — ❌ [latest failed](https://gh/1) · 0 of 3 nightly runs passed")
+        self.assertEqual(lines[2], "• *Web Dashboard* — ✅ [latest passed](https://gh/2) · 6 of 6 staging runs passed")
+        self.assertEqual(len(lines), 3)
+
+    def test_no_results_no_section(self):
+        self.assertEqual(cliq_notify.build_e2e_section([row("Mac")], 7), [])
 
 
 class PostUrlTests(unittest.TestCase):
@@ -232,3 +245,7 @@ class PostUrlTests(unittest.TestCase):
         ) as post:
             self.assertTrue(cliq_notify.post_to_cliq("hi", "scrum"))
         self.assertEqual(post.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

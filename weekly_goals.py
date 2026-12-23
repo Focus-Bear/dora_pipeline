@@ -9,6 +9,8 @@ A goal's direction is one of:
   at_least  value must be >= target            (e.g. PRs merged per week)
   at_most   value must be <= target
   decrease  value must be below `previous_key`  (e.g. backlog fewer than a week ago)
+  passing   value must be 1                    (e.g. the latest e2e run passed); a miss links
+            `url_key` and adds `detail_key`'s text
 
 A goal whose figure is unknown is NO_DATA, never a miss, so a failed fetch cannot raise a false alarm.
 """
@@ -28,6 +30,7 @@ GOALS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "weekly_go
 AT_LEAST = "at_least"
 AT_MOST = "at_most"
 DECREASE = "decrease"
+PASSING = "passing"
 
 ICON_ON_TRACK = "✅"
 ICON_AT_RISK = "⚠️"
@@ -71,10 +74,21 @@ def _is_met(goal: Goal, value: int, previous: Optional[int]) -> Optional[bool]:
         return value <= goal["target"]
     if direction == DECREASE:
         return None if previous is None else value < previous
+    if direction == PASSING:
+        return value == 1
     raise ValueError("Unknown goal direction: {}".format(direction))
 
 
-def _miss_detail(goal: Goal, value: int, previous: Optional[int]) -> str:
+def _failed_detail(goal: Goal, row: Row) -> str:
+    url = row.get(goal.get("url_key") or "")
+    failed = "[{} failed]({})".format(goal["label"], url) if url else "{} failed".format(goal["label"])
+    detail = row.get(goal.get("detail_key") or "")
+    return "{} ({})".format(failed, detail) if detail else failed
+
+
+def _miss_detail(goal: Goal, value: int, previous: Optional[int], row: Row) -> str:
+    if goal["direction"] == PASSING:
+        return _failed_detail(goal, row)
     if goal["direction"] == DECREASE:
         return "{} {} (was {})".format(goal["label"], value, previous)
     comparison = "goal {}" if goal["direction"] == AT_LEAST else "goal max {}"
@@ -82,14 +96,15 @@ def _miss_detail(goal: Goal, value: int, previous: Optional[int]) -> str:
 
 
 def evaluate_goal(team: str, goal: Goal, row: Optional[Row]) -> GoalResult:
-    value = _number(row or {}, goal["key"])
-    previous = _number(row or {}, goal.get("previous_key"))
+    row = row or {}
+    value = _number(row, goal["key"])
+    previous = _number(row, goal.get("previous_key"))
     met = None if value is None else _is_met(goal, value, previous)
     if met is None:
         return GoalResult(team, goal["label"], Status.NO_DATA, "{} no data".format(goal["label"]))
     if met:
         return GoalResult(team, goal["label"], Status.ON_TRACK)
-    return GoalResult(team, goal["label"], Status.MISSED, _miss_detail(goal, value, previous))
+    return GoalResult(team, goal["label"], Status.MISSED, _miss_detail(goal, value, previous, row))
 
 
 def _overall_row(rows: List[Row], goals: List[Goal]) -> Row:

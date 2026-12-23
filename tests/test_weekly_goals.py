@@ -53,6 +53,15 @@ class EvaluateGoalTests(unittest.TestCase):
         decrease = evaluate_goal("A", CONFIG["overall"][0], {"backlog_issues": 5, "backlog_issues_prev": None})
         self.assertIs(decrease.status, Status.NO_DATA)
 
+    def test_passing(self):
+        goal = {"label": "E2E", "key": "e2e", "direction": "passing", "detail_key": "detail", "url_key": "url"}
+        self.assertIs(evaluate_goal("T", goal, {"e2e": 1}).status, Status.ON_TRACK)
+        failed = evaluate_goal("T", goal, {"e2e": 0, "detail": "2 of 7 nightly runs passed", "url": "https://gh/run"})
+        self.assertIs(failed.status, Status.MISSED)
+        self.assertEqual(failed.detail, "[E2E failed](https://gh/run) (2 of 7 nightly runs passed)")
+        self.assertEqual(evaluate_goal("T", goal, {"e2e": 0}).detail, "E2E failed")
+        self.assertIs(evaluate_goal("T", goal, {"e2e": None}).status, Status.NO_DATA)
+
     def test_zero_is_data(self):
         self.assertIs(evaluate_goal("Mac", CONFIG["teams"]["Mac"][0], {"prs_merged": 0}).status, Status.MISSED)
 
@@ -98,7 +107,7 @@ class ConfigTests(unittest.TestCase):
         config = weekly_goals.load_goals()
         for goals in list(config["teams"].values()) + [config["overall"]]:
             for goal in goals:
-                self.assertIn(goal["direction"], (weekly_goals.AT_LEAST, weekly_goals.AT_MOST, weekly_goals.DECREASE))
+                self.assertIn(goal["direction"], (weekly_goals.AT_LEAST, weekly_goals.AT_MOST, weekly_goals.DECREASE, weekly_goals.PASSING))
         with patch.object(cliq_notify, "DORA_DASHBOARD_URL", URL):
             message = cliq_notify.build_exception_message([])
         self.assertLessEqual(len(message.splitlines()), 10)

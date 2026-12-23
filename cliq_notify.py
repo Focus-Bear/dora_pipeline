@@ -21,6 +21,8 @@ The numbers come from repo_summary.py. Every figure is shown as "last 24 hours /
   5. QA backlog      — issues in each board's Ready for QA column now, the
                        change vs 24 h and 7 days ago, the median wait and the
                        oldest issues
+  6. E2E tests       — each repo's latest e2e result over the last N days and
+                       how many runs passed (see e2e_results.py)
   Appendix           — days since each repo's last release
 
 Posts via a Zoho Cliq bot incoming webhook whose Deluge handler forwards the
@@ -86,6 +88,8 @@ BACKLOG_TRENDS = ((1, "24h ago"), (7, "7d ago"))
 BACKLOG_KEYS = ["issues_ready_for_qa"] + ["ready_for_qa_{}d_ago".format(days) for days, _ in BACKLOG_TRENDS]
 QA_FAILED_KEYS = ["issues_qa_failed", "issues_found_by_qa"]
 TOTAL_KEY = "total"
+E2E_PASSED_ICON = "✅"
+E2E_FAILED_ICON = "❌"
 
 INLINE_SEPARATOR = " · "
 WINDOW_SEPARATOR = " / "
@@ -346,6 +350,25 @@ def build_backlog_section(rows: List[Row]) -> List[str]:
     return lines
 
 
+# ---------- 6. E2E tests ----------
+
+def _e2e_line(row: Row) -> str:
+    passed = _optional(row, "e2e_latest_passed") == 1
+    result = "{} [latest {}]({})".format(
+        E2E_PASSED_ICON if passed else E2E_FAILED_ICON, "passed" if passed else "failed", row.get("e2e_latest_url") or ""
+    )
+    return "• *{}* — {}{}{}".format(_name(row), result, INLINE_SEPARATOR, row.get("e2e_detail") or "")
+
+
+def build_e2e_section(rows: List[Row], window_days: int) -> List[str]:
+    known = [row for row in rows if _optional(row, "e2e_latest_passed") is not None]
+    if not known:
+        return []
+    passing = sum(1 for row in known if _optional(row, "e2e_latest_passed") == 1)
+    header = "*6. E2E tests* — latest run passing in {} of {} repos (last {} days)".format(passing, len(known), window_days)
+    return [header] + [_e2e_line(row) for row in known]
+
+
 # ---------- Appendix: release velocity ----------
 
 def _release_text(row: Row) -> str:
@@ -370,7 +393,8 @@ def build_legend(window_days: int) -> List[str]:
         "*tested* = fixes QA finished re-testing, split into *passed* and *failed* · "
         "*new issues* = issues filed by anyone, not counting bugs QA found · "
         "*QA failed* = fixes that failed re-test plus bugs QA found and filed straight into QA Failed · "
-        "*waiting* = issues in Ready for QA now._",
+        "*waiting* = issues in Ready for QA now · "
+        "*E2E* = the latest end-to-end run on the main branch (Backend: the deploy's smoke tests)._",
     ]
 
 
@@ -391,6 +415,7 @@ def build_daily_message(day_rows: List[Row], window_rows: List[Row], window_days
         build_qa_velocity_section(repos),
         build_quality_section(repos, window_days),
         build_backlog_section(window_rows),
+        build_e2e_section(window_rows, window_days),
         build_release_appendix(window_rows),
     ):
         if block:

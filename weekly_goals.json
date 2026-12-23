@@ -1,22 +1,27 @@
 {
-  "_source": "OKRs h1 2026 deck, 'Health metrics' slide (14 Dec 2026). Edit targets here; no code change needed.",
+  "_source": "OKRs h1 2026 deck, 'Health metrics' slide (14 Dec 2026). E2E: each team's latest e2e run must pass (see e2e_results.py). Edit targets here; no code change needed.",
   "window_days": 7,
   "overall_team": "All teams",
   "teams": {
     "Mobile": [
-      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 30}
+      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 30},
+      {"label": "E2E", "key": "e2e_latest_passed", "direction": "passing", "detail_key": "e2e_detail", "url_key": "e2e_latest_url"}
     ],
     "Web Dashboard": [
-      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 15}
+      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 15},
+      {"label": "E2E", "key": "e2e_latest_passed", "direction": "passing", "detail_key": "e2e_detail", "url_key": "e2e_latest_url"}
     ],
     "Mac": [
-      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 15}
+      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 15},
+      {"label": "E2E", "key": "e2e_latest_passed", "direction": "passing", "detail_key": "e2e_detail", "url_key": "e2e_latest_url"}
     ],
     "Windows": [
-      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 25}
+      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 25},
+      {"label": "E2E", "key": "e2e_latest_passed", "direction": "passing", "detail_key": "e2e_detail", "url_key": "e2e_latest_url"}
     ],
     "Backend": [
-      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 20}
+      {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 20},
+      {"label": "E2E", "key": "e2e_latest_passed", "direction": "passing", "detail_key": "e2e_detail", "url_key": "e2e_latest_url"}
     ]
   },
   "overall": [
