@@ -75,8 +75,10 @@ CLIQ_CHANNEL = os.getenv("CLIQ_CHANNEL", "scrum")
 CLIQ_API_BASE = os.getenv("CLIQ_API_BASE", "https://cliq.zoho.com.au/api/v2")
 CLIQ_WEBHOOK_URL = os.getenv("CLIQ_WEBHOOK_URL") or ""
 
-# Link to the DORA dashboard, appended to the message footer.
-DORA_DASHBOARD_URL = os.getenv("DORA_DASHBOARD_URL", "https://dora-pipeline.pages.dev")
+# Link to the DORA dashboard, appended to the message footer. The Pages project deploys to the
+# "-cya" subdomain (wrangler's deploy log names it); dora-pipeline.pages.dev is a stale site whose
+# data URL is dead.
+DORA_DASHBOARD_URL = os.getenv("DORA_DASHBOARD_URL", "https://dora-pipeline-cya.pages.dev")
 
 # Every figure is shown for the last day next to the longer window.
 DAY_WINDOW_DAYS = 1
