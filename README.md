@@ -28,7 +28,8 @@ the OTP email gate — a frontend-only password would not provide that guarantee
 
 ## Live Site
 
-`https://dora-pipeline.pages.dev` (protected by Cloudflare Access — OTP via email)
+`https://dora-pipeline-cya.pages.dev` (protected by Cloudflare Access — OTP via email).
+Cloudflare assigned the `-cya` subdomain; `dora-pipeline.pages.dev` is an old, unrelated site with no data.
 
 ## Required GitHub Secrets
 
@@ -75,7 +76,7 @@ Project name must be: `dora-pipeline`
 1. Cloudflare Dashboard → **Zero Trust** → **Access** → **Applications** → **Add Application**
 2. Type: **Self-hosted**
 3. Name: `DORA Pipeline`
-4. Domain: `dora-pipeline.pages.dev`
+4. Domain: `dora-pipeline-cya.pages.dev`
 5. Policy: Add rule → Action: **Allow** → Include: emails ending in `@focusbear.io`
 6. Authentication method: **One-time PIN** (OTP via email)
 7. Save
