@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "deploy": "npm run build && gh-pages -d dist",
     "check": "tsc",
+    "test": "tsx --test client/src/lib/repo-summary-metrics.test.ts",
     "db:push": "drizzle-kit push"
   },
   "dependencies": {

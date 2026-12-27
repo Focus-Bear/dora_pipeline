@@ -137,11 +137,28 @@ bash scripts/upload-to-r2.sh
 
 ## Dev report and repo summary metrics (`cliq_notify.py`, `repo_summary.py`)
 
-The daily Zoho Cliq #scrum post is the dev report. Every figure is shown as
-**last 24 hours / last 7 days**, and the post opens with a one-line key that
-explains each figure. The dashboard's "Overall Velocity Report" page shows the
-7- or 30-day figures (with the window before as "prev") from
-`repo_summary_7d.csv` / `repo_summary_30d.csv`. Per repo, plus totals:
+The daily Zoho Cliq #scrum post is the weekly-goals report: every goal in
+`weekly_goals.json`, judged over the last 7 days and sorted into two sections.
+
+- **Off track** comes first, then **On track**. Each goal is in exactly one of
+  them, with the numbers behind the verdict. An empty section is a sentence
+  ("Off track: nothing. Every goal is on track."), not an empty heading.
+- A team's line shows its **PRs merged against its goal, and its PRs open
+  now**. The goal decides the section; open PRs are context and have no goal.
+- **Roadmap progress** (all teams) is issues dev complete (moved into Ready for
+  QA) against issues added (new issues) plus QA failed (fixes that failed
+  re-test, and bugs found by QA). More added and QA failed than dev complete
+  reads "behind by N" and is off track.
+- A goal whose figure could not be read is listed under **No data, not
+  judged** and counts in neither section. A repo whose fetch failed puts its
+  own goals there, and every all-team total with them.
+
+`python cliq_notify.py --detailed` sends the long per-repo dev report instead.
+There every figure is shown as **last 24 hours / last 7 days**, and the post
+opens with a one-line key that explains each figure. The dashboard's "Overall
+Velocity Report" page shows the 7- or 30-day figures (with the window before as
+"prev") from `repo_summary_7d.csv` / `repo_summary_30d.csv`. Per repo, plus
+totals:
 
 | Section | Figure | Source |
 |---------|--------|--------|
@@ -149,7 +166,7 @@ explains each figure. The dashboard's "Overall Velocity Report" page shows the
 | | To QA: issues moved into Ready for QA | The repo's board status-change history |
 | | PRs open now (draft / approved split on the dashboard) | GitHub search `is:pr is:open`, per repo |
 | 2. Product backlog | Open issues nobody has started, now vs 24 h and 7 days ago | The repo's board: open issues whose Status is not an in-development, QA or closed column, plus the repo's open issues on no board (`is:issue is:open no:project`). The earlier counts are rebuilt from the status-change history and the issues' opened / closed dates |
-| | Added, and started or closed | Issues that joined the backlog in the window (filed, or moved back), and issues that left it (picked up, or closed) |
+| | Joined the backlog, and left it ("added" and "started or closed" in the detailed report) | Joined: issues in the backlog now that were not in it when the window began (new and not started yet, or moved back or reopened). Left: issues in it then that are not now (picked up, or closed). The dashboard gives the result in words, e.g. "Backlog shrank by 158" |
 | 3. QA velocity | Tested, passed, failed | The repo's board: issues whose Status moved out of a QA column into its passed / QA Failed column in the window |
 | 4. New issues vs QA failed | New issues | GitHub search `is:issue created:<window>`, per repo, **less** the bugs found by QA |
 | | QA failed | Fixes that failed re-test (as in QA velocity) **plus** bugs found by QA: issues filed in the window straight into the board's QA Failed column |
@@ -174,9 +191,18 @@ up. Each repo lists the board columns that mean work has started
 an open issue in any other column, with no Status, or on no board at all is
 backlog. It is defined by exclusion so new timeframe / version columns count
 without a code change. QA Failed is not backlog: the work has started and is
-going round again. A lower number than last week means progress; "added" and
-"started or closed" show whether that came from doing work or from fewer
-issues being filed.
+going round again. A lower number than last week means progress; "joined" and
+"left" show whether that came from doing work or from fewer issues being
+filed.
+
+**Why "joined the backlog" is not "new issues filed".** In the week to 25 Dec
+2026, 146 new issues were filed and 105 joined the backlog. A new issue that
+is started or closed before the window ends is not in the backlog, so it never
+counts as joined (Backend: 86 filed, 46 joined). An older issue that is moved
+back or reopened joins without being filed that week, so joined can also be
+the larger number (Mac: 11 filed, 18 joined). Left minus joined is always the
+change in the not-started count: 263 left, 105 joined, so the backlog shrank
+by 158, from 1351 to 1193.
 
 The same issue can sit on two boards (a Mac issue on the Windows board), and is
 then counted on both. Open issues whose board card is archived are left out:
@@ -215,7 +241,8 @@ GH_API_READ_TOKEN=$(gh auth token) python cliq_notify.py --dry-run --backlog-csv
 
 It prints the Cliq message and writes `qa_backlog.csv`: every issue waiting in
 Ready for QA on every board, oldest first, with its link. `--days N` replaces
-the 7-day window with an N-day one; the last 24 hours are always shown. It takes about 3 minutes.
+the 7-day window with an N-day one; add `--detailed` for the long report, which
+always shows the last 24 hours too. It takes about 3 minutes.
 
 Release signal per repo (`release_velocity.py`; falls back to GitHub Releases, then tags):
 
