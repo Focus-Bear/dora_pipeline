@@ -2,9 +2,11 @@
 """
 Build the Focus Bear dev report and send it to Zoho Cliq (#scrum channel).
 
-By default the message is a short exception report: which weekly goals
-(weekly_goals.json, from the OKR deck) are being missed, plus a dashboard link.
-`--detailed` sends the long per-repo report described below instead.
+By default the message is a short weekly-goals report (weekly_goals.json, from the OKR
+deck): the goals that are off track first, then the goals on track, each with the numbers
+behind it, then a dashboard link. It includes each team's PRs merged against its goal
+(with its PRs open now) and the overall roadmap progress. `--detailed` sends the long
+per-repo report described below instead.
 
 The numbers come from repo_summary.py. Every figure is shown as "last 24 hours / last N days"
 (default 7), per repo plus totals:
@@ -42,7 +44,7 @@ Configuration (env vars):
 CLI:
   python cliq_notify.py                              # fetch real data, build + send
   python cliq_notify.py --dry-run                    # build + print, do not send
-  python cliq_notify.py --detailed                   # the long per-repo report instead of the weekly-goals exception report
+  python cliq_notify.py --detailed                   # the long per-repo report instead of the weekly-goals report
   python cliq_notify.py --days 14                    # a different longer window (24 h is always shown)
   python cliq_notify.py --dry-run --backlog-csv qa_backlog.csv
                                                      # also write the full QA backlog, oldest first
@@ -61,7 +63,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 import requests
 
 from qa_metrics import NOT_AVAILABLE, BacklogEntry, sum_optional, trend_label
-from weekly_goals import evaluate_goals, format_exception_report, load_goals
+from weekly_goals import evaluate_goals, format_goals_report, load_goals
 
 if TYPE_CHECKING:
     from repo_summary import SummaryInputs
@@ -400,10 +402,10 @@ def build_legend(window_days: int) -> List[str]:
     ]
 
 
-def build_exception_message(window_rows: List[Row], window_days: int = DEFAULT_WINDOW_DAYS) -> str:
-    """The short Cliq message: only the weekly goals (weekly_goals.json) that are being missed."""
+def build_goals_message(window_rows: List[Row], window_days: int = DEFAULT_WINDOW_DAYS) -> str:
+    """The short Cliq message: every weekly goal (weekly_goals.json), off track first, then on track."""
     results = evaluate_goals(load_goals(), window_rows)
-    return format_exception_report(results, window_days, DORA_DASHBOARD_URL, _local_now().strftime("%a %d %b"))
+    return format_goals_report(results, window_days, DORA_DASHBOARD_URL, _local_now().strftime("%a %d %b"))
 
 
 def build_daily_message(day_rows: List[Row], window_rows: List[Row], window_days: int = DEFAULT_WINDOW_DAYS) -> str:
@@ -519,7 +521,7 @@ def send_daily_update(
     if detailed:
         message = build_daily_message(reports[DAY_WINDOW_DAYS], reports[days], days)
     else:
-        message = build_exception_message(reports[days], days)
+        message = build_goals_message(reports[days], days)
     if dry_run:
         print(message)
         return message
