@@ -1,7 +1,12 @@
 {
-  "_source": "OKRs h1 2026 deck, 'Health metrics' slide (14 Dec 2026). E2E: each team's latest e2e run must pass (see e2e_results.py). Edit targets here; no code change needed.",
+  "_source": "OKRs h1 2026 deck, 'Health metrics' slide (14 Dec 2026). E2E: each team's latest e2e run must pass (see e2e_results.py). BearlyMail has no OKR target, so only its E2E is a goal. `snapshot` figures are shown on every team line whether or not they have a goal (QA failed = fixes that failed re-test). Edit targets here; no code change needed.",
   "window_days": 7,
   "overall_team": "All teams",
+  "snapshot": [
+    {"label": "PRs merged", "key": "prs_merged"},
+    {"label": "QA passed", "key": "issues_qa_completed"},
+    {"label": "QA failed", "key": "issues_qa_failed"}
+  ],
   "teams": {
     "Mobile": [
       {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 30},
@@ -21,6 +26,9 @@
     ],
     "Backend": [
       {"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 20},
+      {"label": "E2E", "key": "e2e_latest_passed", "direction": "passing", "detail_key": "e2e_detail", "url_key": "e2e_latest_url"}
+    ],
+    "BearlyMail": [
       {"label": "E2E", "key": "e2e_latest_passed", "direction": "passing", "detail_key": "e2e_detail", "url_key": "e2e_latest_url"}
     ]
   },

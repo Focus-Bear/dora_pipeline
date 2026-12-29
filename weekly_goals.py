@@ -13,6 +13,11 @@ A goal's direction is one of:
             `url_key` and adds `detail_key`'s text
 
 A goal whose figure is unknown is NO_DATA, never a miss, so a failed fetch cannot raise a false alarm.
+
+Every team line also shows the config's `snapshot` figures (e.g. PRs merged, QA passed, QA failed),
+met or not, so the short message still says how much moved. A snapshot figure with a missed goal on
+the same key shows the goal instead of repeating it; a repo without that figure (no QA Failed
+column, say) leaves it out.
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ class Status(Enum):
 class GoalResult:
     team: str
     label: str
+    key: str
     status: Status
     detail: str = ""
 
@@ -101,10 +107,10 @@ def evaluate_goal(team: str, goal: Goal, row: Optional[Row]) -> GoalResult:
     previous = _number(row, goal.get("previous_key"))
     met = None if value is None else _is_met(goal, value, previous)
     if met is None:
-        return GoalResult(team, goal["label"], Status.NO_DATA, "{} no data".format(goal["label"]))
+        return GoalResult(team, goal["label"], goal["key"], Status.NO_DATA, "{} no data".format(goal["label"]))
     if met:
-        return GoalResult(team, goal["label"], Status.ON_TRACK)
-    return GoalResult(team, goal["label"], Status.MISSED, _miss_detail(goal, value, previous, row))
+        return GoalResult(team, goal["label"], goal["key"], Status.ON_TRACK)
+    return GoalResult(team, goal["label"], goal["key"], Status.MISSED, _miss_detail(goal, value, previous, row))
 
 
 def _overall_row(rows: List[Row], goals: List[Goal]) -> Row:
@@ -126,36 +132,60 @@ def evaluate_goals(config: Dict[str, Any], rows: List[Row]) -> List[GoalResult]:
     return results + [evaluate_goal(config["overall_team"], goal, overall_row) for goal in overall_goals]
 
 
-def _team_line(team: str, results: List[GoalResult]) -> str:
-    missed = [result.detail for result in results if result.status is Status.MISSED]
+def _snapshot_parts(snapshot: List[Goal], row: Row, missed: Dict[str, GoalResult]) -> List[str]:
+    parts = []
+    for figure in snapshot:
+        value = _number(row, figure["key"])
+        if value is None:
+            continue
+        miss = missed.get(figure["key"])
+        parts.append(miss.detail if miss else "{} {}".format(figure["label"], value))
+    return parts
+
+
+def _team_icon(results: List[GoalResult]) -> str:
+    statuses = {result.status for result in results}
+    if Status.MISSED in statuses:
+        return ICON_AT_RISK
+    if Status.NO_DATA in statuses:
+        return ICON_NO_DATA
+    return ICON_ON_TRACK if results else ""
+
+
+def _team_line(team: str, results: List[GoalResult], row: Row, snapshot: List[Goal]) -> str:
+    """The team's snapshot figures, then any other missed goals, then any without data."""
+    snapshot_keys = {figure["key"] for figure in snapshot}
+    missed = {result.key: result for result in results if result.status is Status.MISSED}
+    other_missed = [result.detail for key, result in missed.items() if key not in snapshot_keys]
     unknown = [result.detail for result in results if result.status is Status.NO_DATA]
-    if missed:
-        return "• *{}* {} {}".format(team, ICON_AT_RISK, SEPARATOR.join(missed + unknown))
-    if unknown:
-        return "• *{}* {} {}".format(team, ICON_NO_DATA, SEPARATOR.join(unknown))
-    return "• *{}* {}".format(team, ICON_ON_TRACK)
+    parts = _snapshot_parts(snapshot, row, missed) + other_missed + unknown
+    return " ".join(part for part in ("• *{}*".format(team), _team_icon(results), SEPARATOR.join(parts)) if part)
 
 
 def _dashboard_link(dashboard_url: str) -> str:
     return "[Full dashboard →]({})".format(dashboard_url) if dashboard_url else ""
 
 
-def format_exception_report(results: List[GoalResult], window_days: int, dashboard_url: str, date_label: str) -> str:
-    """A short Cliq message: a header, one line per team, a dashboard link."""
+def _headline(results: List[GoalResult], window_days: int, date_label: str) -> str:
     judged = [result for result in results if result.status is not Status.NO_DATA]
     missed = [result for result in judged if result.status is Status.MISSED]
-    link = _dashboard_link(dashboard_url)
     if not missed and len(judged) == len(results):
-        headline = "{} *All {} weekly goals on track* (last {} days, {})".format(
-            ICON_ON_TRACK, len(results), window_days, date_label
-        )
-        return SEPARATOR.join(part for part in (headline, link) if part)
-
-    headline = "{} *Weekly goals: {} of {} at risk* (last {} days, {})".format(
+        return "{} *All {} weekly goals on track* (last {} days, {})".format(ICON_ON_TRACK, len(results), window_days, date_label)
+    return "{} *Weekly goals: {} of {} at risk* (last {} days, {})".format(
         ICON_AT_RISK if missed else ICON_ON_TRACK, len(missed), len(judged), window_days, date_label
     )
-    teams: Dict[str, List[GoalResult]] = {}
-    for result in results:
-        teams.setdefault(result.team, []).append(result)
-    lines = [headline] + [_team_line(team, team_results) for team, team_results in teams.items()]
+
+
+def format_exception_report(config: Dict[str, Any], rows: List[Row], window_days: int, dashboard_url: str, date_label: str) -> str:
+    """A short Cliq message: a header, one line per team (snapshot figures + misses), a dashboard link."""
+    results = evaluate_goals(config, rows)
+    by_team = {row.get("display_name"): row for row in rows}
+    snapshot = config.get("snapshot", [])
+    teams = list(config["teams"]) + [config["overall_team"]]
+    lines = [_headline(results, window_days, date_label)]
+    for team in teams:
+        team_results = [result for result in results if result.team == team]
+        team_snapshot = snapshot if team in config["teams"] else []
+        lines.append(_team_line(team, team_results, by_team.get(team) or {}, team_snapshot))
+    link = _dashboard_link(dashboard_url)
     return "\n".join(lines + ([link] if link else []))

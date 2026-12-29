@@ -187,6 +187,7 @@ REPOS: List[Dict[str, Any]] = [
         "closed": [],
         "qa": {"ready": ["QA"], "testing": [], "passed": ["Done"], "failed": []},
         "release": {"kind": SOURCE_WORKFLOW, "workflows": ["deploy-trigger.yml"], "branch": "main", "label": "prod deploy"},
+        "e2e": {"workflow": "ci.yml", "branch": "main", "event": "push", "jobs": ["Smoke Tests + E2E"], "label": "main push"},
     },
 ]
 

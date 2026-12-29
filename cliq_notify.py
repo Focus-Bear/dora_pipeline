@@ -2,8 +2,9 @@
 """
 Build the Focus Bear dev report and send it to Zoho Cliq (#scrum channel).
 
-By default the message is a short exception report: which weekly goals
-(weekly_goals.json, from the OKR deck) are being missed, plus a dashboard link.
+By default the message is a short exception report: each team's PRs merged and
+QA passed / failed, which weekly goals (weekly_goals.json, from the OKR deck)
+are being missed, plus a dashboard link.
 `--detailed` sends the long per-repo report described below instead.
 
 The numbers come from repo_summary.py. Every figure is shown as "last 24 hours / last N days"
@@ -61,7 +62,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 import requests
 
 from qa_metrics import NOT_AVAILABLE, BacklogEntry, sum_optional, trend_label
-from weekly_goals import evaluate_goals, format_exception_report, load_goals
+from weekly_goals import format_exception_report, load_goals
 
 if TYPE_CHECKING:
     from repo_summary import SummaryInputs
@@ -401,9 +402,8 @@ def build_legend(window_days: int) -> List[str]:
 
 
 def build_exception_message(window_rows: List[Row], window_days: int = DEFAULT_WINDOW_DAYS) -> str:
-    """The short Cliq message: only the weekly goals (weekly_goals.json) that are being missed."""
-    results = evaluate_goals(load_goals(), window_rows)
-    return format_exception_report(results, window_days, DORA_DASHBOARD_URL, _local_now().strftime("%a %d %b"))
+    """The short Cliq message: each team's snapshot figures and the weekly goals (weekly_goals.json) being missed."""
+    return format_exception_report(load_goals(), window_rows, window_days, DORA_DASHBOARD_URL, _local_now().strftime("%a %d %b"))
 
 
 def build_daily_message(day_rows: List[Row], window_rows: List[Row], window_days: int = DEFAULT_WINDOW_DAYS) -> str:
