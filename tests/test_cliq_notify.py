@@ -1,3 +1,6 @@
+import contextlib
+import io
+import json
 import unittest
 from datetime import datetime
 from unittest.mock import Mock, patch
@@ -215,6 +218,98 @@ class E2eSectionTests(unittest.TestCase):
 
     def test_no_results_no_section(self):
         self.assertEqual(cliq_notify.build_e2e_section([row("Mac")], 7), [])
+
+
+PRS_MERGED = {
+    "label": "PRs merged", "key": "prs_merged", "direction": "at_least",
+    "context_key": "prs_open", "context_label": "open now",
+}
+GOALS = {
+    "overall_team": "All teams",
+    "teams": {
+        "Web Dashboard": [dict(PRS_MERGED, target=60)],
+        "Mac": [dict(PRS_MERGED, target=15)],
+    },
+    "overall": [
+        {
+            "label": "Roadmap progress", "key": "issues_moved_to_ready_for_qa", "key_label": "issues dev complete",
+            "direction": "keep_up",
+            "against": [
+                {"label": "added", "keys": ["issues_new"]},
+                {"label": "QA failed", "keys": ["issues_qa_failed", "issues_found_by_qa"]},
+            ],
+        },
+    ],
+}
+
+
+class GoalsMessageTests(unittest.TestCase):
+    def build(self, rows, goals=GOALS):
+        with patch("cliq_notify.load_goals", return_value=goals), patch.object(
+            cliq_notify, "DORA_DASHBOARD_URL", "https://dora.example"
+        ), patch("cliq_notify._local_now", return_value=datetime(2026, 12, 25, 9, 0)):
+            return cliq_notify.build_goals_message(rows, 7)
+
+    def test_off_track_first_then_on_track_with_the_numbers_behind_each(self):
+        self.assertEqual(
+            self.build(WEEK),
+            "\n".join([
+                "⚠️ *Weekly goals: 2 off track, 1 on track* (last 7 days, Fri 25 Dec)",
+                "",
+                "⚠️ *Off track*",
+                "• *Web Dashboard* — PRs merged 51 (goal 60), 136 open now",
+                "• *All teams* — Roadmap progress: behind by 72 (29 issues dev complete vs 18 added and 83 QA failed)",
+                "",
+                "✅ *On track*",
+                "• *Mac* — PRs merged 15 (goal 15), 12 open now",
+                "",
+                "[Full dashboard →](https://dora.example)",
+            ]),
+        )
+
+    def test_roadmap_progress_counts_bugs_found_by_qa_as_qa_failed_not_as_added(self):
+        # Web: 4 new issues + 56 bugs QA filed straight into QA Failed, on top of 19 failed re-tests.
+        message = self.build([WEB_WEEK])
+        self.assertIn("behind by 59 (20 issues dev complete vs 4 added and 75 QA failed)", message)
+
+    def test_shipped_goals_give_every_team_pr_line_its_open_prs_and_include_roadmap_progress(self):
+        with patch("cliq_notify._local_now", return_value=datetime(2026, 12, 25, 9, 0)):
+            message = cliq_notify.build_goals_message(WEEK, 7)
+        self.assertIn("PRs merged 51 (goal 15), 136 open now", message)
+        self.assertIn("PRs merged 15 (goal 15), 12 open now", message)
+        self.assertIn("Roadmap progress: behind by 72", message)
+        self.assertLess(message.index("*Off track*"), message.index("*On track*"))
+        # Teams with goals but no row in the report are named as not judged, not passed off as fine.
+        self.assertIn("*No data, not judged* — PRs merged: Mobile, Windows, Backend", message)
+
+
+class SendTests(unittest.TestCase):
+    def send(self, **options):
+        output = io.StringIO()
+        with patch.multiple(cliq_notify, CLIQ_WEBHOOK_TOKEN="tok", CLIQ_WEBHOOK_URL=""), patch(
+            "cliq_notify.requests.post", return_value=Mock(status_code=204, text="")
+        ) as post, contextlib.redirect_stdout(output):
+            message = cliq_notify.send_daily_update(precomputed={1: DAY, 7: WEEK}, **options)
+        return message, output.getvalue(), post
+
+    def test_dry_run_prints_the_message_and_posts_nothing(self):
+        message, printed, post = self.send(dry_run=True)
+        post.assert_not_called()
+        self.assertEqual(printed, message + "\n")
+        self.assertIn("*Weekly goals:", message)
+
+    def test_a_real_run_posts_the_text_a_dry_run_prints(self):
+        dry_message, _, _ = self.send(dry_run=True)
+        message, printed, post = self.send()
+        self.assertEqual(message, dry_message)
+        self.assertEqual(printed, "")
+        self.assertEqual(json.loads(post.call_args.kwargs["data"]), {"text": message})
+
+    def test_detailed_sends_the_long_report_instead(self):
+        message, _, post = self.send(dry_run=True, detailed=True)
+        post.assert_not_called()
+        self.assertIn("*Dev report*", message)
+        self.assertNotIn("Weekly goals", message)
 
 
 class PostUrlTests(unittest.TestCase):

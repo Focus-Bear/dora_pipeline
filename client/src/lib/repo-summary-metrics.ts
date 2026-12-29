@@ -1,15 +1,15 @@
-// Display helpers for the repo summary page. They mirror qa_metrics.py and
-// cliq_notify.py, which compute the same figures for the Cliq message, so both
-// read alike.
+// Display helpers for the repo summary page. The figures themselves come from
+// repo_summary.py / qa_metrics.py; these put them into plain words, so a reader
+// does not need to know the formula behind a tile.
 
 export const NOT_AVAILABLE = "–";
 
-export function trendLabel(current: number | null, previous: number | null): string {
-  if (current === null || previous === null) return NOT_AVAILABLE;
-  const delta = current - previous;
-  if (delta > 0) return `↑${delta}`;
-  if (delta < 0) return `↓${-delta}`;
-  return "→";
+// "158 fewer than 7 days ago", "12 more than 7 days ago" or "same as 7 days ago".
+export function changeSince(current: number | null, earlier: number | null, daysAgo: number): string {
+  if (current === null || earlier === null) return `no comparison with ${daysAgo} days ago`;
+  const delta = current - earlier;
+  if (delta === 0) return `same as ${daysAgo} days ago`;
+  return `${Math.abs(delta)} ${delta < 0 ? "fewer" : "more"} than ${daysAgo} days ago`;
 }
 
 export function percent(part: number | null, whole: number | null): number | null {
@@ -17,7 +17,7 @@ export function percent(part: number | null, whole: number | null): number | nul
   return Math.round((100 * part) / whole);
 }
 
-// "12% failed · prev 1 / 30" for the QA failed / tested tile.
+// "out of 40 tested (13%) · prev 1 out of 30", under the count of fixes that failed QA.
 export function failureDetail(
   failed: number | null,
   tested: number | null,
@@ -25,13 +25,26 @@ export function failureDetail(
   testedPrev: number | null,
 ): string {
   const share = percent(failed, tested);
-  const shareText = share === null ? NOT_AVAILABLE : `${share}% failed`;
-  return `${shareText} · prev ${failedPrev ?? NOT_AVAILABLE} / ${testedPrev ?? NOT_AVAILABLE}`;
+  const shareText = share === null ? "" : ` (${share}%)`;
+  const previous = `prev ${failedPrev ?? NOT_AVAILABLE} out of ${testedPrev ?? NOT_AVAILABLE}`;
+  return `out of ${tested ?? NOT_AVAILABLE} tested${shareText} · ${previous}`;
 }
 
-// "+13 / −3" for the product backlog tile: issues added, then issues started or closed.
-export function backlogFlow(added: number, left: number): string {
-  return `+${added} / −${left}`;
+export type BacklogDirection = "shrank" | "grew" | "unchanged";
+
+export interface BacklogChange {
+  direction: BacklogDirection;
+  headline: string;
+}
+
+// The product backlog's net change over the window, in words: "Backlog shrank by 158".
+// `joined` issues entered the backlog and `left` issues were started or closed, so the
+// backlog is smaller by however many more left than joined.
+export function backlogChange(joined: number, left: number): BacklogChange {
+  const net = joined - left;
+  if (net < 0) return { direction: "shrank", headline: `Backlog shrank by ${-net}` };
+  if (net > 0) return { direction: "grew", headline: `Backlog grew by ${net}` };
+  return { direction: "unchanged", headline: "Backlog did not change" };
 }
 
 export function sumKnown(values: Array<number | null>): number | null {

@@ -6,21 +6,25 @@ import {
   AlertTriangle,
   CheckCircle,
   Clock,
+  FilePlus,
   GitMerge,
   GitPullRequest,
   Hourglass,
   Inbox,
-  ListChecks,
+  Minus,
   RefreshCw,
   Rocket,
+  TrendingDown,
+  TrendingUp,
   XCircle,
 } from "lucide-react";
 import {
   NOT_AVAILABLE,
-  backlogFlow,
+  type BacklogDirection,
+  backlogChange,
+  changeSince,
   failureDetail,
   sumKnown,
-  trendLabel,
 } from "@/lib/repo-summary-metrics";
 
 interface RepoMetrics {
@@ -125,13 +129,12 @@ function previousDetail(previous: number): string {
 
 const QA_QUEUE_TREND_DAYS = 7;
 
-function trendSince(current: number | null, earlier: number | null, daysAgo: number): string {
-  return `${trendLabel(current, earlier)} vs ${daysAgo} days ago`;
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
+// A shrinking backlog is the good direction, so it gets the green, downward icon.
+const BACKLOG_CHANGE_STYLES: Record<BacklogDirection, { icon: React.ElementType; color: string }> = {
+  shrank: { icon: TrendingDown, color: "text-green-600" },
+  grew: { icon: TrendingUp, color: "text-destructive" },
+  unchanged: { icon: Minus, color: "text-muted-foreground" },
+};
 
 function MetricCard({
   title,
@@ -210,7 +213,50 @@ function VelocityTiles({ figures }: { figures: SectionFigures }) {
   );
 }
 
+function BacklogFlowRow({ count, label, hint }: { count: number; label: string; hint: string }) {
+  return (
+    <>
+      <span className="text-xl font-bold text-foreground text-right">{count}</span>
+      <span className="text-sm text-foreground">
+        {label}
+        <span className="block text-xs text-muted-foreground">{hint}</span>
+      </span>
+    </>
+  );
+}
+
+// Says in words whether the backlog grew or shrank, then gives the two figures behind it.
+function BacklogChangeCard({ figures, timePeriod }: { figures: SectionFigures; timePeriod: number }) {
+  const change = backlogChange(figures.backlogAdded, figures.backlogLeft);
+  const { icon: Icon, color } = BACKLOG_CHANGE_STYLES[change.direction];
+  return (
+    <div className="col-span-full flex flex-col items-center p-4 rounded-lg bg-muted/50">
+      <Icon className={`h-5 w-5 mb-2 ${color}`} />
+      <span className="text-xl font-bold text-foreground text-center">{change.headline}</span>
+      <span className="text-xs text-muted-foreground text-center">
+        in the last {timePeriod} days: from {figures.backlogIssuesPrev} to {figures.backlogIssues} open issues not started
+      </span>
+      <div className="grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-2 mt-3">
+        <BacklogFlowRow
+          count={figures.backlogLeft}
+          label="left the backlog"
+          hint="someone started them, or they were closed"
+        />
+        <BacklogFlowRow
+          count={figures.backlogAdded}
+          label="joined the backlog"
+          hint="new issues nobody has started yet, plus older ones moved back or reopened"
+        />
+      </div>
+      <span className="text-xs text-muted-foreground mt-3">
+        Joined is not the same as new issues filed: a new issue that has already been started or closed does not count as joined.
+      </span>
+    </div>
+  );
+}
+
 function ProductBacklogTiles({ figures, timePeriod }: { figures: SectionFigures; timePeriod: number }) {
+  const foundByQA = figures.issuesFoundByQA === null ? "" : ` · QA found ${figures.issuesFoundByQA} more`;
   return (
     <>
       <MetricCard
@@ -218,15 +264,16 @@ function ProductBacklogTiles({ figures, timePeriod }: { figures: SectionFigures;
         value={figures.backlogIssues}
         icon={Inbox}
         color="text-chart-1"
-        detail={`${trendSince(figures.backlogIssues, figures.backlogIssuesPrev, timePeriod)} · ${figures.backlogUnboarded} on no board`}
+        detail={`${figures.backlogUnboarded} on no project board`}
       />
       <MetricCard
-        title="Added / started or closed"
-        value={backlogFlow(figures.backlogAdded, figures.backlogLeft)}
-        icon={ListChecks}
-        color={figures.backlogLeft >= figures.backlogAdded ? "text-green-600" : "text-destructive"}
-        detail={`${plural(figures.issuesNew, "new issue")} filed (${previousDetail(figures.issuesNewPrev)}) · ${showValue(figures.issuesFoundByQA)} more found by QA`}
+        title="New issues filed"
+        value={figures.issuesNew}
+        icon={FilePlus}
+        color="text-chart-5"
+        detail={`${previousDetail(figures.issuesNewPrev)}${foundByQA}`}
       />
+      <BacklogChangeCard figures={figures} timePeriod={timePeriod} />
     </>
   );
 }
@@ -240,7 +287,7 @@ function QaTiles({ figures }: { figures: SectionFigures }) {
         value={showValue(figures.issuesReadyForQA)}
         icon={Clock}
         color="text-chart-3"
-        detail={trendSince(figures.issuesReadyForQA, figures.readyForQA7dAgo, QA_QUEUE_TREND_DAYS)}
+        detail={changeSince(figures.issuesReadyForQA, figures.readyForQA7dAgo, QA_QUEUE_TREND_DAYS)}
       />
       <MetricCard
         title="Oldest wait"
@@ -251,8 +298,8 @@ function QaTiles({ figures }: { figures: SectionFigures }) {
         detail={figures.qaBacklogMedianDays === null ? undefined : `median ${figures.qaBacklogMedianDays}d`}
       />
       <MetricCard
-        title="QA failed / tested"
-        value={hasFailedColumn ? `${figures.issuesQAFailed} / ${showValue(figures.issuesQATested)}` : NOT_AVAILABLE}
+        title="Fixes that failed QA"
+        value={showValue(figures.issuesQAFailed)}
         icon={figures.issuesQAFailed ? XCircle : CheckCircle}
         color={figures.issuesQAFailed ? "text-destructive" : "text-green-600"}
         detail={hasFailedColumn
@@ -340,7 +387,7 @@ function summarise(metrics: RepoMetrics[]): SectionFigures {
   };
 }
 
-const SUMMARY_TILE_COUNT = 7;
+const SUMMARY_TILE_COUNT = 8;
 
 function SummaryCard({ metrics, isLoading, timePeriod }: { metrics: RepoMetrics[]; isLoading: boolean; timePeriod: number }) {
   const totals = summarise(metrics);
@@ -366,7 +413,7 @@ function SummaryCard({ metrics, isLoading, timePeriod }: { metrics: RepoMetrics[
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
             <div className="grid grid-cols-2 gap-4">
               <SectionHeading>1. Dev velocity</SectionHeading>
               <VelocityTiles figures={totals} />
@@ -429,7 +476,7 @@ export default function RepoSummary() {
     <div className="min-h-screen bg-background">
       <div className="bg-card shadow-sm border-b border-border">
         <div className="max-w-7xl mx-auto px-6 py-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
             <div>
               <h1 className="text-2xl font-bold text-foreground">
                 Overall Velocity Report
@@ -443,7 +490,7 @@ export default function RepoSummary() {
                 </p>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {[7, 30].map((days) => (
                 <Button
                   key={days}
