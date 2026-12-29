@@ -148,6 +148,35 @@ def filed(status, events, issue_hours_ago):
     return entry
 
 
+class BulkMoveTests(unittest.TestCase):
+    def burst(self, size, gap_minutes=0.5, start_hours_ago=5):
+        return [
+            item("QA Passed/Done", [change(start_hours_ago - index * gap_minutes / 60, "Ready for QA", "QA Passed/Done")])
+            for index in range(size)
+        ]
+
+    def test_a_board_clean_up_is_not_a_qa_result(self):
+        items = q.mark_bulk_moves(self.burst(q.BULK_MOVE_MIN_ITEMS), PASSED)
+        self.assertEqual(q.count_moved_into(items, PASSED, hours_ago(24), READY), 0)
+
+    def test_a_qa_session_still_counts(self):
+        items = q.mark_bulk_moves(self.burst(q.BULK_MOVE_MIN_ITEMS - 1) + self.burst(5, gap_minutes=30, start_hours_ago=20), PASSED)
+        self.assertEqual(q.count_moved_into(items, PASSED, hours_ago(24), READY), q.BULK_MOVE_MIN_ITEMS - 1 + 5)
+
+    def test_moves_spaced_out_do_not_form_a_burst(self):
+        items = q.mark_bulk_moves(self.burst(q.BULK_MOVE_MIN_ITEMS * 2, gap_minutes=3), PASSED)
+        self.assertEqual(q.count_moved_into(items, PASSED, hours_ago(24), READY), q.BULK_MOVE_MIN_ITEMS * 2)
+
+    def test_history_is_kept_and_the_fallback_is_not_used(self):
+        items = q.mark_bulk_moves(self.burst(q.BULK_MOVE_MIN_ITEMS), PASSED)
+        self.assertEqual(q.status_at(items[0], hours_ago(24)), "Ready for QA")
+        self.assertEqual(q.count_moved_into(items, PASSED, hours_ago(24)), 0)
+
+    def test_only_moves_into_the_given_statuses_are_flagged(self):
+        items = q.mark_bulk_moves(self.burst(q.BULK_MOVE_MIN_ITEMS), READY)
+        self.assertEqual(q.count_moved_into(items, PASSED, hours_ago(24), READY), q.BULK_MOVE_MIN_ITEMS)
+
+
 class FiledIntoTests(unittest.TestCase):
     def test_bug_filed_straight_into_qa_failed(self):
         found = filed("QA Failed", [change(3, None, "QA Failed")], issue_hours_ago=3)

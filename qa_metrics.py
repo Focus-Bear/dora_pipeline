@@ -22,15 +22,21 @@ from __future__ import annotations
 
 import math
 import statistics
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
 UTC = timezone.utc
 
 SECONDS_PER_DAY = 86400
 
 NOT_AVAILABLE = "–"
+
+# A board clean-up (e.g. closing a batch of stale issues, which the board's automation then moves
+# to Done) changes many items' Status within seconds of each other. No QA session moves this many
+# issues this fast, so a burst like that is not a QA result.
+BULK_MOVE_MIN_ITEMS = 20
+BULK_MOVE_MAX_GAP = timedelta(minutes=2)
 
 ARROW_UP = "↑"
 ARROW_DOWN = "↓"
@@ -42,6 +48,8 @@ class StatusChange:
     at: datetime
     previous: Optional[str]
     current: Optional[str]
+    # Part of a bulk board clean-up (see mark_bulk_moves): still history, but not a QA result.
+    is_bulk: bool = False
 
 
 @dataclass(frozen=True)
@@ -117,7 +125,7 @@ def moved_into(
 
     Moves between two options of the same group (e.g. the two "Ready for QA"
     options some boards have) do not count. When `required_previous` is given
-    the move only counts from one of those statuses.
+    the move only counts from one of those statuses. Bulk clean-up moves never count.
     """
     wanted = set(statuses)
     if not wanted:
@@ -126,7 +134,7 @@ def moved_into(
 
     events = item.get("events") or []
     for change in events:
-        if not _in_window(change.at, since, until) or change.current not in wanted or change.previous in wanted:
+        if change.is_bulk or not _in_window(change.at, since, until) or change.current not in wanted or change.previous in wanted:
             continue
         if allowed_previous is not None and change.previous not in allowed_previous:
             continue
@@ -151,6 +159,43 @@ def _moved_without_recorded_history(
         return False
     status_updated = item.get("status_updated_at")
     return bool(item.get("status") in wanted and status_updated and _in_window(status_updated, since, until))
+
+
+def _bursts(times: List[datetime]) -> List[List[datetime]]:
+    """`times` (sorted) split wherever two neighbours are more than BULK_MOVE_MAX_GAP apart."""
+    bursts: List[List[datetime]] = []
+    for at in times:
+        if bursts and at - bursts[-1][-1] <= BULK_MOVE_MAX_GAP:
+            bursts[-1].append(at)
+        else:
+            bursts.append([at])
+    return bursts
+
+
+def _bulk_move_times(items: Iterable[Dict[str, Any]], statuses: Sequence[str]) -> Set[datetime]:
+    wanted = set(statuses)
+    times = sorted(change.at for item in items for change in item.get("events") or [] if change.current in wanted)
+    return {at for burst in _bursts(times) if len(burst) >= BULK_MOVE_MIN_ITEMS for at in burst}
+
+
+def mark_bulk_moves(items: List[Dict[str, Any]], statuses: Sequence[str]) -> List[Dict[str, Any]]:
+    """
+    Copies of `items` whose moves into `statuses` that were part of a burst of at least
+    BULK_MOVE_MIN_ITEMS (neighbours no more than BULK_MOVE_MAX_GAP apart) are flagged `is_bulk`.
+    The events are kept, so an item's status history and the no-history fallback are unchanged.
+    """
+    bulk_times = _bulk_move_times(items, statuses)
+    if not bulk_times:
+        return items
+    wanted = set(statuses)
+
+    def flagged(change: StatusChange) -> StatusChange:
+        return replace(change, is_bulk=True) if change.current in wanted and change.at in bulk_times else change
+
+    return [
+        {**item, "events": [flagged(change) for change in item["events"]]} if item.get("events") else item
+        for item in items
+    ]
 
 
 def count_moved_into(

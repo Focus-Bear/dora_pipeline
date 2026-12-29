@@ -550,6 +550,7 @@ def qa_row(
     since = now - timedelta(days=days)
     previous_since = since - timedelta(days=days)
     backlog = qa_metrics.qa_backlog(items, qa["ready"], now)
+    items = qa_metrics.mark_bulk_moves(items, qa["passed"] + qa["failed"])
     row: Dict[str, Any] = {
         "issues_ready_for_qa": len(backlog),
         "issues_qa_completed": qa_metrics.count_moved_into(items, qa["passed"], since, in_qa_statuses(qa), now),
