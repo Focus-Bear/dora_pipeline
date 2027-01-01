@@ -2,11 +2,17 @@ import unittest
 from unittest.mock import patch
 
 import cliq_notify
+import repo_summary
 import weekly_goals
 from weekly_goals import Status, evaluate_goal, evaluate_goals, format_exception_report
 
 CONFIG = {
     "overall_team": "All teams",
+    "snapshot": [
+        {"label": "PRs merged", "key": "prs_merged"},
+        {"label": "QA passed", "key": "issues_qa_completed"},
+        {"label": "QA failed", "key": "issues_qa_failed"},
+    ],
     "teams": {
         "Mac": [{"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 15}],
         "Mobile": [{"label": "PRs merged", "key": "prs_merged", "direction": "at_least", "target": 30}],
@@ -22,9 +28,8 @@ def repo(name, **values):
     return {"display_name": name, **values}
 
 
-def report(rows):
-    results = evaluate_goals(CONFIG, rows)
-    return format_exception_report(results, 7, URL, "Fri 18 Dec")
+def report(rows, config=CONFIG):
+    return format_exception_report(config, rows, 7, URL, "Fri 18 Dec")
 
 
 class EvaluateGoalTests(unittest.TestCase):
@@ -75,21 +80,37 @@ class EvaluateGoalTests(unittest.TestCase):
 
 
 class FormatTests(unittest.TestCase):
-    def test_all_on_track_is_one_short_line(self):
+    def test_all_on_track_still_lists_every_team(self):
         rows = [repo("Mac", prs_merged=15), repo("Mobile", prs_merged=31, backlog_issues=1, backlog_issues_prev=2)]
-        message = report(rows)
-        self.assertEqual(len(message.splitlines()), 1)
-        self.assertIn("All 3 weekly goals on track", message)
-        self.assertIn("[Full dashboard →](https://dora.example)", message)
+        lines = report(rows).splitlines()
+        self.assertEqual(lines[0], "✅ *All 3 weekly goals on track* (last 7 days, Fri 18 Dec)")
+        self.assertEqual(lines[1], "• *Mac* ✅ PRs merged 15")
+        self.assertEqual(lines[2], "• *Mobile* ✅ PRs merged 31")
+        self.assertEqual(lines[3], "• *All teams* ✅")
+        self.assertEqual(lines[-1], "[Full dashboard →](https://dora.example)")
 
-    def test_some_at_risk_lists_only_misses(self):
-        rows = [repo("Mac", prs_merged=13, backlog_issues=9, backlog_issues_prev=8), repo("Mobile", prs_merged=30)]
+    def test_some_at_risk_lists_snapshot_then_misses(self):
+        rows = [
+            repo("Mac", prs_merged=13, issues_qa_completed=4, issues_qa_failed=1, backlog_issues=9, backlog_issues_prev=8),
+            repo("Mobile", prs_merged=30, issues_qa_completed=0, issues_qa_failed=0),
+        ]
         lines = report(rows).splitlines()
         self.assertEqual(lines[0], "⚠️ *Weekly goals: 2 of 3 at risk* (last 7 days, Fri 18 Dec)")
-        self.assertEqual(lines[1], "• *Mac* ⚠️ PRs merged 13 (goal 15)")
-        self.assertEqual(lines[2], "• *Mobile* ✅")
+        self.assertEqual(lines[1], "• *Mac* ⚠️ PRs merged 13 (goal 15) · QA passed 4 · QA failed 1")
+        self.assertEqual(lines[2], "• *Mobile* ✅ PRs merged 30 · QA passed 0 · QA failed 0")
         self.assertEqual(lines[3], "• *All teams* ⚠️ Product backlog 9 (was 8)")
-        self.assertEqual(lines[-1], "[Full dashboard →](https://dora.example)")
+
+    def test_goals_off_the_snapshot_follow_it(self):
+        config = {**CONFIG, "teams": {"Mac": [
+            {"label": "E2E", "key": "e2e", "direction": "passing", "url_key": "url"},
+        ]}}
+        message = report([repo("Mac", prs_merged=3, issues_qa_completed=2, e2e=0, url="https://gh/run")], config)
+        self.assertIn("• *Mac* ⚠️ PRs merged 3 · QA passed 2 · [E2E failed](https://gh/run)", message)
+
+    def test_team_without_goals_shows_snapshot_only(self):
+        config = {**CONFIG, "teams": {"BearlyMail": []}}
+        message = report([repo("BearlyMail", prs_merged=9, issues_qa_completed=3)], config)
+        self.assertIn("• *BearlyMail* PRs merged 9 · QA passed 3", message)
 
     def test_missing_data_shows_no_data_not_at_risk(self):
         message = report([repo("Mac", prs_merged=20)])
@@ -98,13 +119,16 @@ class FormatTests(unittest.TestCase):
         self.assertNotIn("All 3 weekly goals on track", message)
 
     def test_no_link_when_url_blank(self):
-        message = format_exception_report(evaluate_goals(CONFIG, [repo("Mac", prs_merged=1)]), 7, "", "x")
+        message = format_exception_report(CONFIG, [repo("Mac", prs_merged=1)], 7, "", "x")
         self.assertNotIn("dashboard", message)
 
 
 class ConfigTests(unittest.TestCase):
     def test_shipped_config_is_valid_and_message_is_short(self):
         config = weekly_goals.load_goals()
+        self.assertIn("BearlyMail", config["teams"])
+        for figure in config["snapshot"]:
+            self.assertIn(figure["key"], repo_summary.CSV_FIELDNAMES)
         for goals in list(config["teams"].values()) + [config["overall"]]:
             for goal in goals:
                 self.assertIn(goal["direction"], (weekly_goals.AT_LEAST, weekly_goals.AT_MOST, weekly_goals.DECREASE, weekly_goals.PASSING))
